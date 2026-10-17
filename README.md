@@ -1,8 +1,8 @@
-# Project Name
+# KadShare — Decentralized File Storage
 
 > **Course:** Network Programming (INT1433) · PTIT · Instructor: Dr. Hung N. Dang
 >
-> *One-sentence pitch: what your system does and for whom.*
+> *KadShare is a decentralized peer-to-peer file storage system using a custom Kademlia DHT for metadata discovery and direct TCP streams for reliable chunk transfer.*
 
 👋 **New here? Read first:** [`docs/student-guide.md`](docs/student-guide.md) · 📜 Brief & grading: [`INSTRUCTION.md`](INSTRUCTION.md) · 🚀 Workflow: [`GETTING_STARTED.md`](GETTING_STARTED.md)
 
@@ -14,20 +14,19 @@
 
 | # | Full name | Student ID | Class | GitHub | Role |
 |:-:|-----------|:----------:|:-----:|--------|------|
-| 1 | | | | @ | |
-| 2 | | | | @ | |
-| 3 | | | | @ | |
+| 1 | Phan Tiến Thành | B23DCCN775 | INT1433 - 06 | @tphan1420 | DHT Layer (UDP), Kademlia Routing, RPC Engine, Docker & Test Scripts |
+| 2 | Lê Huy Hải | B23DCCN272 | INT1433 - 06 | @Hafany1509 | File Transfer Layer (TCP), Chunking, Web UI & Storage Engine |
 
-**Topic:** *(e.g., Multi-room chat over TCP)*
+**Topic:** Reliable File Transfer — KadShare: Decentralized File Storage over Kademlia DHT
 
 ---
 
 ## 2. Problem & Idea (mandatory)
 
-- **Problem:** *(What problem are you solving? Who has it?)*
-- **Our idea:** *(Your solution in 2–3 sentences.)*
-- **What makes it non-trivial:** *(The networking challenge — e.g., resuming transfers, real-time sync, fairness under load.)*
-- **Out of scope:** *(What you deliberately do not build.)*
+- **Problem:** Centralized file storage (Google Drive, FTP) suffers from single points of failure and bandwidth bottlenecks, while traditional BitTorrent still depends on centralized trackers. Small groups (study teams, research labs) need an autonomous, serverless solution to share and preserve files without trusting a central server.
+- **Our idea:** KadShare is a decentralized P2P file storage system. Nodes self-organize using a custom Kademlia DHT over UDP to publish and look up provider records (`fileId -> peer contacts`). Files are split into chunks and transferred directly between peers over TCP with SHA-256 verification and replication ($R = 3$).
+- **What makes it non-trivial:** Managing node churn (nodes leaving/joining dynamically without losing files), coordinating concurrent UDP RPC lookups ($\alpha = 3$), handling binary TCP message framing, and preventing race conditions during concurrent chunk transfers and routing table updates.
+- **Out of scope:** Full-text file search by keyword, NAT traversal (STUN/TURN), and content encryption.
 
 Full proposal: [`docs/proposal.md`](docs/proposal.md)
 
