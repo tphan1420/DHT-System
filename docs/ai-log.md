@@ -1,4 +1,4 @@
-# AI Usage Log
+﻿# AI Usage Log
 
 > **Mandatory** — see [`INSTRUCTION.md` §7](../INSTRUCTION.md#7-ai-usage-policy).
 > Record the AI interactions that **mattered** — ones that produced or shaped design, code, tests or documentation
@@ -13,9 +13,7 @@
 
 | # | Date | Member | Tool / model | Task — what you asked | What AI produced | What you kept, changed or rejected — and how you verified it | Files |
 |:-:|------|--------|--------------|-----------------------|------------------|---------------------------------------------------------------|-------|
-| 0 | *(example — delete)* | *Nguyen Van A* | *Claude* | *Compare thread-per-client vs. NIO selector for our chat server* | *Comparison table + sample selector loop* | *Chose a fixed thread pool instead (easier to reason about locking); rewrote the accept loop; tested with 50 concurrent clients* | *`docs/architecture.md`, `server/src/Server.java`* |
-| 1 | | | | | | | |
-
+| 1 | 17/10/2026 | Phan Tiến Thành | Gemini | Khởi tạo thông tin nhóm (Step 6) và hoàn thiện mục Team, Problem & Idea trong README.md | Soạn thảo bảng thông tin nhóm (lớp INT1433 - 06), tóm tắt bài toán chia sẻ file P2P KadShare, các thách thức kỹ thuật cốt lõi và bảng tóm tắt kiến trúc | Giữ lại toàn bộ nội dung tiếng Anh kỹ thuật cho README.md; kiểm tra đối chiếu thông tin thành viên và hiển thị Markdown | `README.md` |
 ---
 
 ## Notable Interactions
