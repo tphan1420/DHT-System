@@ -36,3 +36,5 @@ venv/
 
 # Docker
 docker-compose.override.yml
+
+target/

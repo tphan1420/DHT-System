@@ -29,30 +29,30 @@ pull request and getting starter updates — is described step by step in
 ## 3. Run It
 
 ```bash
-make up          # build and start the server in the background  (docker compose up --build -d)
-make logs        # follow server logs
-make client      # start an interactive client (repeat in more terminals)  (docker compose run --rm client)
-make smoke       # quick check: is the server accepting TCP connections?
+make up          # build and start the peer network  (docker compose up --build -d)
+make logs        # follow peer logs
+make status      # show all peer containers
+make smoke       # quick check: is the bootstrap HTTP port accepting connections?
 make down        # stop everything
 ```
 
-The server and client Dockerfiles are placeholders until you choose a language (next section).
+The node Dockerfile in `server/` is a placeholder until the Java application is implemented. The `client/` directory is retained but not built or run.
 
 ### Networking rules inside Docker
 
 | Who | Must use | Why |
 |-----|----------|-----|
-| Server (in container) | bind `SERVER_HOST=0.0.0.0` | `127.0.0.1` inside a container is unreachable from other containers |
-| Client in a container | connect to `server:5000` | Docker Compose DNS resolves service names |
-| Client running natively on your machine | connect to `localhost:5000` | port 5000 is published to the host |
+| Every peer container | bind listeners to `0.0.0.0` | Other containers cannot reach a listener bound only to loopback |
+| Joining peers | bootstrap through `bootstrap:4000` | Docker Compose DNS resolves the bootstrap service name |
+| Browser on the host | open `http://localhost:8080` | Only the bootstrap peer's HTTP port is published to the host |
 
-All values come from `.env` (`SERVER_HOST`, `SERVER_PORT`, `CLIENT_TARGET_HOST`, `CLIENT_TARGET_PORT`).
+All ports, DHT parameters, timeouts and storage limits come from `.env`; see `.env.example`.
 
 ---
 
 ## 4. Choose a Language — Dockerfile Examples
 
-Replace `server/Dockerfile` and `client/Dockerfile` with one of these (adapt file names).
+Replace `server/Dockerfile` with the Java node image (adapt file names). The same image runs every peer.
 
 <details>
 <summary><b>Java</b> (Socket / ServerSocket or NIO)</summary>
@@ -70,7 +70,7 @@ COPY --from=build /app/bin ./bin
 EXPOSE 5000
 CMD ["java", "-cp", "bin", "Server"]
 ```
-Client: same pattern, `CMD ["java", "-cp", "bin", "Client"]`.
+The Web UI is served by the node process; no separate command-line image is required.
 </details>
 
 <details>
@@ -86,7 +86,7 @@ COPY src/ ./src/
 EXPOSE 5000
 CMD ["python", "-u", "src/server.py"]
 ```
-Client: same pattern, `CMD ["python", "-u", "src/client.py"]`. (`-u` = unbuffered output, so logs appear immediately.)
+KadShare has chosen Java 21; this Python example is retained only as generic starter reference.
 </details>
 
 <details>
@@ -148,14 +148,14 @@ Using `shared/` code in both images? Change the build context to the repo root i
 
 ```mermaid
 flowchart LR
-    M1["M1 Proposal<br/>docs/proposal.md"] --> M2["M2 Design & Walking Skeleton<br/>protocol-design.md · architecture.md<br/>server accepts clients · 1 command end-to-end"]
+    M1["M1 Proposal<br/>docs/proposal.md"] --> M2["M2 Design & Walking Skeleton<br/>protocol-design.md · architecture.md<br/>peers exchange one command end-to-end"]
     M2 --> M3["M3 Final & Oral Defense<br/>features · robustness · tests<br/>README AI Disclosure + Contribution"]
 ```
 
 | Milestone | Checklist |
 |-----------|-----------|
 | **M1 — Proposal** | ☐ Team table + pitch in README ☐ `docs/proposal.md` complete ☐ ownership plan agreed |
-| **M2 — Design & Skeleton** | ☐ `docs/protocol-design.md` (framing, messages, commands, status codes, sequence diagrams, rationale) ☐ `docs/architecture.md` (concurrency model + shared state) ☐ server accepts several clients in Docker ☐ one command works end-to-end |
+| **M2 — Design & Skeleton** | ☐ `docs/protocol-design.md` (framing, messages, commands, status codes, sequence diagrams, rationale) ☐ `docs/architecture.md` (concurrency model + shared state) ☐ several peers run in Docker ☐ one command works end-to-end |
 | **M3 — Final** | ☐ all features ☐ robustness tests in `docs/testing-guide.md` ☐ README complete |
 
 **Log AI usage as you go** in [`docs/ai-log.md`](docs/ai-log.md) — two minutes after each significant session is far easier than reconstructing it the night before the deadline.
@@ -168,7 +168,7 @@ flowchart LR
 main  ← protected by convention: merge via Pull Requests only
  ├── feature/protocol-parser     (member 1)
  ├── feature/session-manager     (member 2)
- └── feature/cli-client          (member 3)
+ └── feature/web-ui              (member 3)
 ```
 
 1. `git checkout -b feature/<short-name>`
@@ -185,11 +185,11 @@ Your PRs and commits are the evidence for the **Contribution** table and for you
 | Command | Meaning |
 |---------|---------|
 | `make init` | Create `.env` from `.env.example` |
-| `make up` | Build and start the server in the background |
-| `make client` | Run one interactive client container |
+| `make up` | Build and start the peer network in the background |
+| `make status` | Show all peer containers |
 | `make logs` | Follow logs of all running containers |
-| `make smoke` | Check that the server accepts TCP connections |
-| `make server-shell` | Shell inside the running server container |
+| `make smoke` | Check that the bootstrap HTTP port accepts connections |
+| `make node-shell` | Shell inside the running bootstrap peer container |
 | `make down` | Stop and remove containers |
 | `make clean` | Remove containers, volumes and built images |
 
@@ -205,6 +205,6 @@ Before the deadline:
 - [ ] `docs/proposal.md`, `docs/protocol-design.md`, `docs/architecture.md`, `docs/testing-guide.md` complete and consistent with the code.
 - [ ] Clean start works: `docker compose down -v && docker compose up --build`.
 - [ ] No hard-coded IPs/ports — everything from `.env`; `.env.example` lists every variable.
-- [ ] Server survives `Ctrl+C` / `kill -9` of a client and malformed input.
+- [ ] Each peer survives another peer disconnecting abruptly and sending malformed input.
 - [ ] Sockets, threads and file descriptors are released (graceful shutdown).
 - [ ] Every member can explain every part they claim — see the self-check in [`.ai/ai-guide.md`](.ai/ai-guide.md#4-prepare-for-the-oral-defense).

@@ -1,113 +1,100 @@
-# System Architecture
+# KadShare — System Architecture
 
-> Graded under **A3 — Architecture & Concurrency Design**. Explain **what** you built and **why**.
-> The diagrams below are a reference design — replace them with your own.
+> Tài liệu cho tiêu chí **A3 — Architecture & Concurrency Design**. KadShare là node P2P: DHT chỉ tìm provider qua UDP, còn Manifest/chunk truyền trực tiếp qua TCP. Trình duyệt điều khiển một node qua HTTP.
 
 ---
 
 ## 1. Concurrency Model
 
-How the server serves many clients at once is the central decision of this project.
+**Mô hình đã chọn:** một platform thread nhận UDP, một platform thread `accept()` TCP, và virtual thread Java 21 cho các kết nối TCP, HTTP và tác vụ I/O ngắn. Các tác vụ dài (upload, download, replication) chạy qua `JobRegistry`; `Semaphore` giới hạn rõ từng tài nguyên.
+
+Mô hình này giữ code blocking đơn giản để dễ kiểm tra framing/cleanup, nhưng vẫn phục vụ nhiều peer. Virtual thread không thay thế giới hạn tài nguyên: `Semaphore` giới hạn inbound TCP mặc định 64, xử lý UDP 256, phục vụ chunk 8, download 4 chunk/file và 8 chunk/node. Hết slot phục vụ request hợp lệ thì trả `BUSY`; hết slot ngay lúc accept thì đóng socket. Bounded task queue chưa thuộc phạm vi M2, nhưng có thể thêm sau `JobRegistry` mà không đổi giao thức.
 
 ```mermaid
-graph TD
-    subgraph Iterative - not acceptable
-        IT_ACC["accept()"] --> IT_PRO["serve client to completion"] --> IT_ACC
-    end
-    subgraph Thread-per-client
-        TP_ACC["accept()"] -->|spawn| T1["thread: client A"]
-        TP_ACC -->|spawn| T2["thread: client B"]
-    end
-    subgraph Thread pool
-        PL_ACC["accept()"] --> Q["task queue"] --> W1["worker 1"]
-        Q --> W2["worker K"]
-    end
-    subgraph Event loop / async I/O
-        EV["one loop: select / poll / epoll / async runtime"] --> H["non-blocking handlers"]
-    end
+flowchart LR
+    U[UDP receiver] --> D[DHT/RPC handlers]
+    T[TCP acceptor] --> H[Virtual-thread TCP handler]
+    W[Web browser] -->|HTTP| A[Virtual-thread API handler]
+    A --> J[JobRegistry / scheduler]
+    J --> X[Download / replication tasks]
+    D --> R[Routing table / provider store]
+    H --> S[Local storage]
+    X --> S
 ```
 
-| Model | How it works | Strengths | Weaknesses | Typical tools |
-|-------|-------------|-----------|------------|---------------|
-| **Thread-per-client** | New thread per accepted connection; blocking I/O | Simple to write and reason about | Memory per thread; limited by OS thread count | Java `Thread`, Python `threading`, C `pthread_create` |
-| **Thread pool** | Fixed K workers take tasks from a queue | Bounded resources | Clients wait when all workers are busy (with blocking I/O, K workers ≈ K clients) | Java `ExecutorService`, Python `concurrent.futures` |
-| **Event loop / async I/O** | Few threads multiplex many non-blocking sockets | Scales to many connections with little memory | Harder to write; blocking calls stall everyone | Java NIO `Selector`, Python `asyncio`, Node.js, Go goroutines (runtime-managed) |
-
-**Our model:** *(which one, and why it fits your expected load and your team)*
-
----
+Không giữ lock, permit hoặc transaction trong lúc chờ socket, retry backoff hay I/O đĩa dài. Scheduler chỉ điều phối; không để cùng một tác vụ bảo trì chạy chồng nhau.
 
 ## 2. Components
 
+| Component | Responsibility | Owner |
+|-----------|----------------|-------|
+| `NodeRuntime`, `Config` | Khởi động/dừng node, nạp và kiểm tra cấu hình | Cả hai |
+| `UdpTransport`, `RpcClient`, `RoutingTable`, `LookupEngine`, `ProviderStore` | KDP/UDP, RPC timeout/retry, Kademlia routing và provider TTL | Thành |
+| `TcpServer`, `ChunkClient` | KTP/TCP, framing, `GET`/`PUT`/`COMMIT`, giới hạn inbound | Hải |
+| `ChunkStore`, `ManifestStore` | Staging, quota, ghi an toàn, recovery, xác minh hash | Hải |
+| `Downloader`, `DownloadScheduler`, `Replicator` | Chọn provider, retry, hủy/resume và tạo replica | Hải phối hợp Thành |
+| `ApiServer`, Web UI | HTTP API, job view, upload/download/export | Hải |
+
 ```mermaid
-classDiagram
-    class ServerApplication { +start() +stop() }
-    class ConnectionListener { +acceptLoop() }
-    class ClientHandler { +run() +send(msg) +close() }
-    class SessionManager { -activeSessions +register() +unregister() +broadcast() +sendTo() }
-    class ProtocolCodec { +decode(bytes) Message +encode(Message) bytes }
-    ServerApplication --> ConnectionListener
-    ConnectionListener --> ClientHandler : creates
-    ClientHandler --> ProtocolCodec : uses
-    ClientHandler --> SessionManager : uses
+flowchart TD
+    UI[Browser Web UI] --> API[ApiServer]
+    API --> TS[TransferService / JobRegistry]
+    TS --> DHT[DhtService]
+    TS --> TCP[ChunkClient / Replicator]
+    TS --> ST[ChunkStore / ManifestStore]
+    UDP[UdpTransport] --> DHT
+    IN[TcpServer] --> ST
 ```
-
-| Component | Responsibility | Owner (member) |
-|-----------|----------------|----------------|
-| ConnectionListener | Accept connections, enforce connection limits | |
-| ClientHandler | Read/write one connection, reassemble frames, dispatch commands | |
-| SessionManager | Track online clients and rooms; must be thread-safe | |
-| ProtocolCodec | Bytes ↔ messages (framing, serialization, validation) | |
-| Client | User interface, send commands, display server pushes | |
-
----
 
 ## 3. Shared State & Thread Safety
 
-List **every** piece of state accessed by more than one thread/task, and how it is protected.
+| Shared state | Accessed by | Protection |
+|--------------|-------------|------------|
+| Kademlia K-buckets | UDP handlers, lookup, maintenance | `ReentrantLock` riêng mỗi bucket; snapshot trước I/O |
+| Provider records và capacity | UDP handlers, TTL cleanup, republish | Khóa ngắn khi kiểm tra giới hạn/cập nhật; expiration theo TTL |
+| Pending UDP RPC | receiver, RPC caller, timeout task | Concurrent map; hoàn tất và xóa entry nguyên tử |
+| Manifest/chunk và staging | TCP handlers, upload/download, recovery | File tạm riêng; khóa ngắn theo file khi chốt ghi; hash trước khi công bố |
+| Storage quota | mọi luồng ghi | Reserve/release nguyên tử, tính cả staging/temp |
+| Download jobs | API, scheduler, worker, cancel/resume | Chuyển state đồng bộ; generation ID và cờ hủy |
+| Provider in-flight count | downloader workers | Chọn nguồn và tăng count trong cùng vùng đồng bộ; giảm trong `finally` |
 
-| Shared state | Accessed by | Protection | Notes |
-|--------------|-------------|-----------|-------|
-| *(e.g., online users map)* | all handlers | *(e.g., `ConcurrentHashMap`, mutex)* | |
-| *(e.g., room membership)* | | | |
-
-Guidelines:
-
-- Protect every read-modify-write on shared data (`synchronized`, mutex, lock, or a concurrent collection).
-- If code ever holds two locks, always acquire them in the same global order (prevents deadlock).
-- Do not hold a lock while doing network I/O to a client — a slow client would block everyone.
-- Prefer atomics for simple flags and counters.
-
----
+Lock lồng nhau được tránh; nếu bắt buộc thì dùng một thứ tự cố định. Hủy hoặc thất bại sẽ ngừng cấp việc mới, đóng socket của worker, chờ dọn dẹp rồi mới resume/xóa. Worker hoàn thành muộn phải kiểm tra generation trước khi ghi trạng thái hoặc announce.
 
 ## 4. Connection Lifecycle
 
+KDP/UDP là RPC stateless: datagram sai bị bỏ; response chỉ ghép khi đúng `rpcId`, endpoint, sender và type. Timeout sau 2 giây, retry tối đa một lần; lỗi một RPC không xóa peer ngay.
+
+KTP/TCP là một request/response cho mỗi connection. Handler đọc đủ header rồi body theo length prefix, kiểm tra length trước cấp phát, trả mã lỗi nếu frame hợp lệ nhưng payload sai, và đóng socket sau response. EOF/reset, timeout hoặc frame dở đều giải phóng permit và socket trong `finally`.
+
 ```mermaid
 stateDiagram-v2
-    [*] --> Connected : TCP accepted
-    Connected --> Authenticated : AUTH ok
-    Connected --> Closed : auth failed / timeout
-    Authenticated --> Authenticated : commands
-    Authenticated --> Closing : QUIT / ping timeout / read error
-    Closing --> Closed : unregister session, close socket
+    [*] --> Accepted : TCP accept
+    Accepted --> Reading : permit inbound
+    Reading --> Serving : frame hợp lệ
+    Reading --> Closed : EOF / timeout / frame lỗi
+    Serving --> Responding : OK / error / BUSY
+    Responding --> Closed : close socket, release permit
     Closed --> [*]
 ```
 
-How does the server detect each way a connection can end (clean `QUIT`, EOF, reset, silence) and what does it clean up?
-
----
+Với node: `STARTING → JOINING → JOINED` hoặc `DISCONNECTED` (join retry 2–30 giây). Khi dừng: `STOPPING`, ngừng nhận job/lịch nền, đóng kết nối, chờ tối đa grace period, lưu snapshot routing rồi đóng listener/executor. Sau SIGKILL, startup phải quét và xác minh lại dữ liệu trên đĩa.
 
 ## 5. Deployment
 
-| Container | Image / language | Port | Configuration |
-|-----------|------------------|------|---------------|
-| `server` | | 5000 | `SERVER_HOST`, `SERVER_PORT` |
-| `client` | | — | `CLIENT_TARGET_HOST`, `CLIENT_TARGET_PORT` |
+| Container/process | Image / language | Ports | Configuration |
+|-------------------|------------------|-------|---------------|
+| `bootstrap` | Java 21 node | 4000/UDP, 4001/TCP, 8080/HTTP | `NODE_MODE=create`, bind `0.0.0.0` |
+| `node1`, `node2` | Java 21 node | 4000/UDP, 4001/TCP, 8080/HTTP (internal) | `NODE_MODE=join`, `NODE_BOOTSTRAP=bootstrap:4000` |
+| Browser | User machine | HTTP host port 8080 | Điều khiển bootstrap, không tham gia DHT |
 
----
+`docker compose up --build` tạo mạng bridge `kadshare`; mỗi node có named volume riêng. Chỉ HTTP của bootstrap được publish ra `127.0.0.1`; cổng DHT/TCP dùng nội bộ Compose. Địa chỉ, port và giới hạn lấy từ biến môi trường, không hard-code.
 
 ## 6. Design Decisions
 
 | Decision | Alternatives considered | Why we chose this |
 |----------|------------------------|-------------------|
-| | | |
+| UDP cho KDP, TCP cho KTP | Chỉ TCP; tự làm reliable UDP | DHT là RPC nhỏ/độc lập, còn chunk cần thứ tự, retransmission và flow control của TCP |
+| Length-prefixed binary frames | Delimiter/newline | Chunk có thể chứa mọi byte; length prefix đọc chính xác và có thể giới hạn allocation |
+| Virtual threads + `Semaphore` | Thread-per-client không giới hạn; event loop thuần | Code blocking dễ giải thích, vẫn nhiều connection và có giới hạn socket/chunk rõ ràng |
+| Job HTTP bất đồng bộ | Giữ HTTP request tới khi xong | Upload/download lâu; `202 + JobView` cho phép theo dõi, hủy và resume |
+| Chỉ announce provider đã đủ file | Provider theo từng chunk | Đơn giản hóa lookup và tránh peer quảng bá dữ liệu chưa xác minh |

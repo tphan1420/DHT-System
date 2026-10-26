@@ -1,17 +1,16 @@
-# Server Module
+# KadShare Node Module
 
-This directory contains the code for the Server application.
+This directory contains the Java peer-node application. The folder name is retained from the course starter, but every running instance is an equal KadShare peer rather than a central server.
 
 ## Expected Behavior
-The server application should:
-1. Listen on a port specified by the environment variable `SERVER_PORT` (default: 5000) on the host `SERVER_HOST`.
-2. Accept incoming client connections.
-3. Handle multiple connections concurrently (via threads, processes, or async I/O).
-4. Parse and respond to client messages according to the protocol defined in `docs/protocol-design.md`.
+The node application should:
+1. Bind KDP/UDP, KTP/TCP and HTTP listeners to `0.0.0.0` inside Docker using the configured ports.
+2. Create a network when `NODE_MODE=create`, or join through `NODE_BOOTSTRAP` when `NODE_MODE=join`.
+3. Handle overlapping peer requests and transfers safely.
+4. Serve the Web UI and parse KDP/KTP messages according to `docs/protocol-design.md`.
 
 ## Docker Usage
-Code runs inside a Docker container. Configure `Dockerfile` in this directory to install your runtime/compiler and build/run your code.
-
+The same Docker image runs `bootstrap`, `node1` and `node2`; only environment variables and volumes differ.
 
 ## Storage cục bộ — 23/10/2026
 
@@ -27,19 +26,19 @@ Lưu ý: buffer dữ liệu có giới hạn, nhưng danh sách đường dẫn 
 
 Câu hỏi vấn đáp: Vì sao hash bằng buffer thay vì `readAllBytes`? Vì file lớn không nên chiếm toàn bộ RAM. Vì sao phải giữ thứ tự chunk? Hash phát hiện sai thứ tự nhưng không tự khôi phục thứ tự. Vì sao hash SHA-256 không tự chứng minh nguồn đáng tin? Vì hash kỳ vọng cũng phải đến từ nguồn/manifest đã được xác minh.
 
-Chưa có TCP listener, DHT, manifest mạng hoặc server chạy Docker trong bước này. Các Dockerfile mẫu chưa được thay đổi.
+Chưa có TCP listener, DHT, manifest mạng hoặc server chạy Docker trong bước này. Dockerfile hiện vẫn là mẫu, chưa chạy được node KadShare thực tế.
 
 
 ## Model metadata — 26/10/2026
 
-Đã thêm `kadshare.model.FileId` và `Manifest` theo đặc tả đầy đủ nhóm gửi ngày 26/10 (bản hợp nhất 25/10). Tài liệu protocol trong repo hiện vẫn là mẫu cũ; cần nhóm đồng bộ bản chính trước khi triển khai giao thức mạng. Bước này không tự thay thế tài liệu của Thành.
+Đã thêm `kadshare.model.FileId` và `Manifest` theo đặc tả đầy đủ nhóm gửi ngày 26/10 (bản hợp nhất 25/10). Các utility dưới đây triển khai xử lý file/metadata cục bộ; không thay thế giao thức trong docs/protocol-design.md hoặc bộ khung node của nhóm.
 
 - `new FileId(hex)` nhận đúng 64 ký tự `[0-9a-f]`. `fromBytes` nhận 32 byte hash đã tính, không nhận nội dung file để băm. `toBytes()` trả mảng mới. Tạo ID từ file bằng `new FileId(HashUtils.sha256(path))`.
 - `Manifest` là Java record với 6 thành phần: version, fileId, fileSize, chunkSize, chunkHashes, fileName. Constructor kiểm tra version=1, size 0..1 GiB, chunk size=262144, số/hash chunk và tên 1..255 byte UTF-8. Tên `report.pdf` hợp lệ; chỉ tên đúng bằng `.`/`..` bị cấm cùng slash/backslash và control characters.
 - File rỗng có 0 chunk và phải có SHA-256 nội dung rỗng. `chunkCount()`/`expectedChunkSize(index)` là tiện ích Java, không phải trường JSON mới. File 600000 byte có các chunk 262144, 262144, 75712 byte.
 - `List.copyOf` bảo vệ danh sách hash. `equals` của record so cả tên; dùng `sameContentMetadata` cho so sánh idempotency bỏ qua tên.
 
-Chưa có đọc/ghi JSON: giới hạn JSON 512 KiB, duplicate keys, trường thừa/thiếu và sai kiểu phải được kiểm tra trong codec sắp tới. Model hợp lệ không chứng minh bytes file khớp FileId; chưa có tự tạo Manifest từ file hoặc commit kho. Không cần dependency mới cho hai model.
+Chưa có đọc/ghi JSON: giới hạn JSON 512 KiB, duplicate keys, trường thừa/thiếu và sai kiểu phải được kiểm tra trong codec sắp tới. Model hợp lệ không chứng minh bytes file khớp FileId. ManifestBuilder bên dưới tạo metadata từ file; commit kho vẫn chưa triển khai. Không cần dependency mới cho hai model.
 
 
 ## ManifestBuilder — 26/10/2026

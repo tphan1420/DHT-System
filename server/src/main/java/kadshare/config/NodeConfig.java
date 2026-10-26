@@ -1,0 +1,78 @@
+package kadshare.config;
+
+import java.nio.file.Path;
+import java.util.Locale;
+import java.util.Map;
+
+public record NodeConfig(
+        NodeMode mode,
+        String bindAddress,
+        int udpPort,
+        int tcpPort,
+        String httpBindAddress,
+        int httpPort,
+        String bootstrap,
+        Path dataDirectory
+) {
+    public enum NodeMode {
+        CREATE,
+        JOIN
+    }
+
+    public NodeConfig {
+        if (bindAddress == null || bindAddress.isBlank()) {
+            throw new IllegalArgumentException("NODE_BIND_ADDRESS must not be blank");
+        }
+        if (httpBindAddress == null || httpBindAddress.isBlank()) {
+            throw new IllegalArgumentException("HTTP_BIND_ADDRESS must not be blank");
+        }
+        validatePort(udpPort, "NODE_UDP_PORT");
+        validatePort(tcpPort, "NODE_TCP_PORT");
+        validatePort(httpPort, "HTTP_PORT");
+
+        if (mode == NodeMode.JOIN && (bootstrap == null || bootstrap.isBlank())) {
+            throw new IllegalArgumentException(
+                    "NODE_BOOTSTRAP is required when NODE_MODE=join");
+        }
+    }
+
+    public static NodeConfig fromEnvironment() {
+        return fromEnvironment(System.getenv());
+    }
+
+    static NodeConfig fromEnvironment(Map<String, String> env) {
+        NodeMode mode = NodeMode.valueOf(
+                value(env, "NODE_MODE", "create").toUpperCase(Locale.ROOT));
+
+        return new NodeConfig(
+                mode,
+                value(env, "NODE_BIND_ADDRESS", "0.0.0.0"),
+                port(env, "NODE_UDP_PORT", 4000),
+                port(env, "NODE_TCP_PORT", 4001),
+                value(env, "HTTP_BIND_ADDRESS", "127.0.0.1"),
+                port(env, "HTTP_PORT", 8080),
+                value(env, "NODE_BOOTSTRAP", ""),
+                Path.of(value(env, "NODE_DATA_DIR", "./data"))
+        );
+    }
+
+    private static String value(
+            Map<String, String> env, String name, String defaultValue) {
+        String value = env.get(name);
+        return value == null || value.isBlank() ? defaultValue : value.trim();
+    }
+
+    private static int port(Map<String, String> env, String name, int defaultValue) {
+        try {
+            return Integer.parseInt(value(env, name, String.valueOf(defaultValue)));
+        } catch (NumberFormatException exception) {
+            throw new IllegalArgumentException(name + " must be an integer", exception);
+        }
+    }
+
+    private static void validatePort(int port, String name) {
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException(name + " must be between 1 and 65535");
+        }
+    }
+}
