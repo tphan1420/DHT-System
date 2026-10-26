@@ -1,42 +1,81 @@
-# Start the server:            docker compose up --build -d
-# Start an interactive client: docker compose run --rm client   (repeat in other terminals for more clients)
+# Start a three-node KadShare network: docker compose up --build -d
+
+x-node-common: &node-common
+  build: ./server
+  restart: "no"
+  env_file:
+    - path: .env
+      required: false
+  networks:
+    - kadshare
+  expose:
+    - "${KADSHARE_UDP_PORT:-4000}/udp"
+    - "${KADSHARE_TCP_PORT:-4001}/tcp"
+    - "${KADSHARE_HTTP_PORT:-8080}/tcp"
+
+x-node-environment: &node-environment
+  NODE_BIND_ADDRESS: 0.0.0.0
+  NODE_UDP_PORT: ${KADSHARE_UDP_PORT:-4000}
+  NODE_TCP_PORT: ${KADSHARE_TCP_PORT:-4001}
+  HTTP_BIND_ADDRESS: 0.0.0.0
+  HTTP_PORT: ${KADSHARE_HTTP_PORT:-8080}
+  DHT_K: ${KADSHARE_DHT_K:-20}
+  DHT_ALPHA: ${KADSHARE_DHT_ALPHA:-3}
+  REPLICA_TARGET: ${KADSHARE_REPLICAS:-3}
+  PROVIDER_TTL_SEC: ${KADSHARE_PROVIDER_TTL_SEC:-86400}
+  PROVIDER_REPUBLISH_SEC: ${KADSHARE_REPUBLISH_SEC:-43200}
+  RPC_TIMEOUT_MS: ${KADSHARE_RPC_TIMEOUT_MS:-2000}
+  TCP_CONNECT_TIMEOUT_MS: ${KADSHARE_CONNECT_TIMEOUT_MS:-3000}
+  TCP_READ_TIMEOUT_MS: ${KADSHARE_READ_TIMEOUT_MS:-5000}
+  MAX_INBOUND_TRANSFERS: ${KADSHARE_MAX_INBOUND:-64}
+  DOWNLOAD_PARALLELISM: ${KADSHARE_DOWNLOAD_PARALLELISM:-4}
+  STORAGE_MAX_BYTES: ${KADSHARE_STORAGE_MAX_BYTES:-10737418240}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
 services:
-  server:
-    build: ./server
+  bootstrap:
+    <<: *node-common
+    hostname: bootstrap
     ports:
-      - "${SERVER_PORT:-5000}:${SERVER_PORT:-5000}"
-    env_file:
-      - path: .env
-        required: false
+      - "127.0.0.1:${KADSHARE_HTTP_HOST_PORT:-8080}:${KADSHARE_HTTP_PORT:-8080}"
     environment:
-      SERVER_HOST: ${SERVER_HOST:-0.0.0.0}
-      SERVER_PORT: ${SERVER_PORT:-5000}
-    restart: "no"
-    networks:
-      - app-network
-    # Optional: add a healthcheck that suits your image, e.g. for images with bash:
-    # healthcheck:
-    #   test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/$${SERVER_PORT}' || exit 1"]
-    #   interval: 10s
-    #   retries: 3
+      <<: *node-environment
+      NODE_MODE: create
+      NODE_DATA_DIR: /data
+    volumes:
+      - bootstrap-data:/data
 
-  client:
-    build: ./client
-    profiles: ["client"]        # not started by `docker compose up`; use `docker compose run --rm client`
-    stdin_open: true            # interactive CLI
-    tty: true
-    env_file:
-      - path: .env
-        required: false
+  node1:
+    <<: *node-common
+    hostname: node1
     environment:
-      CLIENT_TARGET_HOST: ${CLIENT_TARGET_HOST:-server}
-      CLIENT_TARGET_PORT: ${CLIENT_TARGET_PORT:-5000}
+      <<: *node-environment
+      NODE_MODE: join
+      NODE_DATA_DIR: /data
+      NODE_BOOTSTRAP: bootstrap:${KADSHARE_UDP_PORT:-4000}
     depends_on:
-      - server
-    networks:
-      - app-network
+      - bootstrap
+    volumes:
+      - node1-data:/data
+
+  node2:
+    <<: *node-common
+    hostname: node2
+    environment:
+      <<: *node-environment
+      NODE_MODE: join
+      NODE_DATA_DIR: /data
+      NODE_BOOTSTRAP: bootstrap:${KADSHARE_UDP_PORT:-4000}
+    depends_on:
+      - bootstrap
+    volumes:
+      - node2-data:/data
 
 networks:
-  app-network:
+  kadshare:
     driver: bridge
+
+volumes:
+  bootstrap-data:
+  node1-data:
+  node2-data:
