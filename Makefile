@@ -1,4 +1,4 @@
-.PHONY: help init up down logs client smoke server-shell clean
+.PHONY: help init up down logs status smoke node-shell clean
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -6,8 +6,9 @@ help: ## Show available commands
 init: ## Create .env from .env.example
 	@bash scripts/init.sh
 
-up: ## Build and start the server in the background
+up: ## Build and start the KadShare peer nodes in the background
 	docker compose up --build -d
+	@bash -c 'set -a; [ ! -f .env ] || . ./.env; echo "Open http://localhost:$${KADSHARE_HTTP_HOST_PORT:-8080} in a browser"'
 
 down: ## Stop and remove containers
 	docker compose down
@@ -15,14 +16,14 @@ down: ## Stop and remove containers
 logs: ## Follow logs of running containers
 	docker compose logs -f
 
-client: ## Run one interactive client (repeat in other terminals)
-	docker compose run --rm client
+status: ## Show the status of all peer containers
+	docker compose ps
 
-smoke: ## Check that the server accepts TCP connections
+smoke: ## Check the bootstrap node HTTP port
 	@bash scripts/smoke-test.sh
 
-server-shell: ## Open a shell inside the running server container
-	docker compose exec server sh
+node-shell: ## Open a shell inside the bootstrap peer container
+	docker compose exec bootstrap sh
 
 clean: ## Remove containers, volumes and built images
-	docker compose --profile client down -v --rmi local --remove-orphans
+	docker compose down -v --rmi local --remove-orphans

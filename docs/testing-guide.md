@@ -7,60 +7,33 @@
 
 ## Part 1 — How to Test
 
-### 1.1 Manual testing with raw tools
+### 1.1 Manual smoke test
 
-Talk to the server directly before the client exists:
+Start the peer network, then use the browser-facing HTTP API:
 
 ```bash
-nc localhost 5000            # TCP
-nc -u localhost 5000         # UDP
-# then type a message in your protocol, e.g.:
-{"command": "PING", "requestId": "1", "payload": {}}
+make up
+curl --fail http://localhost:8080/api/status
+docker compose ps
+docker compose logs --tail=100 bootstrap node1 node2
 ```
 
-`telnet localhost 5000` also works for TCP text protocols.
+KDP and KTP use binary frames, so typing JSON into `nc` or `telnet` is not a valid protocol test. Use codec integration tests or a purpose-built test peer for those ports.
 
 ### 1.2 Concurrency / load test
 
-Prove the server serves many clients at once. Example script (adapt the message to your protocol and framing):
+Prove that a peer handles overlapping KDP RPCs, KTP transfers and HTTP jobs. The test program must encode the binary frames defined in `protocol-design.md`; do not use the old newline-delimited JSON example.
 
-```python
-# tests/load_test.py — run on the host while the server is up
-import os, socket, threading, time
-
-HOST = os.getenv("CLIENT_TARGET_HOST", "localhost")
-PORT = int(os.getenv("CLIENT_TARGET_PORT", "5000"))
-N = int(os.getenv("N_CLIENTS", "50"))
-results = []
-
-def client(i):
-    start = time.time()
-    try:
-        with socket.create_connection((HOST, PORT), timeout=5) as s:
-            s.sendall(b'{"command": "PING", "requestId": "%d", "payload": {}}\n' % i)
-            data = s.recv(4096)          # a real client must loop until a full frame arrives
-            results.append((i, True, time.time() - start, data[:60]))
-            time.sleep(2)                # hold the connection open to overlap with others
-    except Exception as e:
-        results.append((i, False, time.time() - start, str(e)))
-
-threads = [threading.Thread(target=client, args=(i,)) for i in range(N)]
-for t in threads: t.start()
-for t in threads: t.join()
-ok = [r for r in results if r[1]]
-print(f"{len(ok)}/{N} succeeded, max latency {max(r[2] for r in ok) if ok else 0:.3f}s")
-```
-
-If the server were iterative, total time would grow with N; with real concurrency all clients are served in parallel.
+Record at least: concurrency level, success/failure count, elapsed time, maximum in-flight transfers, and evidence that another peer remains responsive while transfers are active.
 
 ### 1.3 Abnormal disconnects
 
 | Scenario | How | Expected |
 |----------|-----|----------|
-| Client killed | `Ctrl+C`, `kill -9 <pid>`, or `docker kill <container>` | Server detects EOF/reset, cleans up the session, keeps serving others |
-| Client goes silent | connect and send nothing | Server times out the connection (if your protocol defines it) |
-| Garbage input | `head -c 100000 /dev/urandom \| nc localhost 5000` | Server rejects / closes that connection, does not crash or run out of memory |
-| Server stops | `docker compose stop server` | Client shows a clear error; optionally retries with backoff |
+| Peer killed | `docker kill node1` during lookup or transfer | Other peers time out, clean up resources and remain responsive |
+| Peer goes silent | A test peer opens KTP and stops making progress | Receiver enforces the read/no-progress timeout |
+| Malformed frame | A test peer sends wrong magic, length or payload | Receiver rejects/closes only that request and stays alive |
+| Bootstrap stops after join | `docker compose stop bootstrap` | Joined peers continue direct operations that do not require a new bootstrap |
 
 ### 1.4 Simulating a bad network
 
@@ -79,10 +52,10 @@ tc qdisc del dev eth0 root                           # restore
 
 | # | Test | Method | Result (paste output / screenshot link) | Pass? |
 |:-:|------|--------|------------------------------------------|:-----:|
-| 1 | N concurrent clients | `tests/load_test.py`, N = | | |
-| 2 | Client killed mid-session | | | |
+| 1 | N concurrent peer requests/transfers | test name and N = | | |
+| 2 | Peer killed mid-transfer | | | |
 | 3 | Malformed / oversized message | | | |
-| 4 | Feature: *(name)* | | | |
-| 5 | Feature: *(name)* | | | |
+| 4 | Upload, replicate, uploader offline, download | | | |
+| 5 | Provider TTL and republish | | | |
 
 *(Add notes on bugs found by these tests and how you fixed them.)*

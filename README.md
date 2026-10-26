@@ -34,12 +34,12 @@ Full proposal: [`docs/proposal.md`](docs/proposal.md)
 
 ## 3. Features
 
-- [ ] **Connection & session:** *(handshake, authentication, ...)*
+- [ ] **Peer discovery:** Kademlia bootstrap, routing table and iterative lookup
 - [ ] **Custom protocol:** specified in [`docs/protocol-design.md`](docs/protocol-design.md)
-- [ ] **Concurrency:** many clients at once, thread-safe shared state
+- [ ] **Concurrency:** many peer requests and file transfers at once; thread-safe shared state
 - [ ] **Robustness:** abrupt disconnects, malformed messages, timeouts
-- [ ] **Feature A:** *(short description)*
-- [ ] **Feature B:** *(short description)*
+- [ ] **Reliable transfer:** chunked TCP transfer with SHA-256 verification
+- [ ] **Availability:** provider TTL/republish and three replicas outside the uploader
 
 ---
 
@@ -47,25 +47,21 @@ Full proposal: [`docs/proposal.md`](docs/proposal.md)
 
 ```mermaid
 graph LR
-    subgraph Clients
-        C1["Client 1 (CLI / GUI)"]
-        C2["Client 2 (CLI / GUI)"]
-    end
-    subgraph Server Container
-        S["Server (port 5000)<br/>concurrency model: ..."]
-        ST[("State / Storage")]
-        S --- ST
-    end
-    C1 -->|protocol messages over TCP/UDP| S
-    C2 -->|protocol messages over TCP/UDP| S
+    B["Browser"] -->|HTTP :8080| N0["Bootstrap peer"]
+    N0 <-->|KDP/UDP + KTP/TCP| N1["Peer node1"]
+    N0 <-->|KDP/UDP + KTP/TCP| N2["Peer node2"]
+    N1 <-->|KDP/UDP + KTP/TCP| N2
+    N0 --- S0[("Local storage")]
+    N1 --- S1[("Local storage")]
+    N2 --- S2[("Local storage")]
 ```
 
 | Aspect | Our choice | Why (one line) |
 |--------|-----------|----------------|
-| Language | | |
-| Transport | TCP / UDP | |
-| Framing | delimiter / length-prefix / fixed | |
-| Concurrency model | thread-per-client / thread pool / event loop | |
+| Language | Java 21 | Virtual threads and standard networking APIs |
+| Transport | UDP + TCP + HTTP | UDP for DHT, TCP for file data, HTTP for Web UI/API |
+| Framing | Fixed binary header + length prefix | Preserves message boundaries and bounds allocation |
+| Concurrency model | UDP receiver + executor; virtual thread per TCP connection | Clear blocking code with explicit resource limits |
 
 Details: [`docs/architecture.md`](docs/architecture.md)
 
@@ -75,18 +71,19 @@ Details: [`docs/architecture.md`](docs/architecture.md)
 
 ```bash
 cp .env.example .env          # or: make init
-docker compose up --build -d  # start the server   (or: make up)
-docker compose run --rm client  # start a client — repeat in more terminals (or: make client)
-docker compose down           # stop everything    (or: make down)
+docker compose up --build -d  # start the peer network (or: make up)
+docker compose logs -f        # follow node logs     (or: make logs)
+# Open http://localhost:8080 in a browser
+docker compose down           # stop everything      (or: make down)
 ```
 
-*(Add any extra steps, e.g., running a GUI client natively.)*
+The separate `client/` directory is retained but is not built or run in KadShare v1.
 
 ---
 
 ## 6. Demo & Test Evidence
 
-*(Screenshots or terminal output of: several clients at once, abrupt disconnect handling, your concurrency test.
+*(Screenshots or terminal output of: several peers at once, abrupt disconnect handling, your concurrency test.
 Put images in `docs/asset/`. Full results: [`docs/testing-guide.md`](docs/testing-guide.md).)*
 
 ---

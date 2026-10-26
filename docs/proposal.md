@@ -18,17 +18,17 @@
 
 ## 3. Idea
 
-KadShare là mạng P2P gồm các node tự tìm nhau bằng **Kademlia DHT**. File được chia thành chunk, mỗi chunk băm SHA-256; danh sách hash (manifest) tạo nên `fileId`. **DHT không chứa file**, chỉ lưu *provider record* ("node nào đang giữ file này"); dữ liệu đi trực tiếp giữa các node qua TCP, tải song song và kiểm tra hash từng chunk. Chunk được **nhân bản lên R = 3 node ngay khi upload**, không chờ người khác thành seeder. Lõi Kademlia **tự cài đặt, không dùng thư viện DHT**.
+KadShare là mạng P2P gồm các node tự tìm nhau bằng **Kademlia DHT**. `fileId` là SHA-256 của toàn bộ nội dung file; file được chia thành chunk cố định 256 KiB và Manifest lưu hash SHA-256 của từng chunk. **DHT không chứa file**, chỉ lưu *provider record* ("node nào đang giữ bản đầy đủ của file này"); dữ liệu đi trực tiếp giữa các node qua TCP, tải song song và kiểm tra cả hash chunk lẫn hash toàn file. Nội dung được **nhân bản lên R = 3 node ngoài uploader**, không chờ người khác thành seeder. Lõi Kademlia **tự cài đặt, không dùng thư viện DHT**.
 
 ## 4. Scope
 
 | Must have (M3) | Nice to have | Out of scope |
 |----------------|--------------|--------------|
-| Lõi Kademlia: ID 160 bit, XOR, k-bucket, 4 RPC, lookup lặp α=3 | Tự sửa chữa bản sao | Tìm file theo tên/từ khóa |
+| Lõi Kademlia: ID/key 256 bit, XOR, k-bucket, 4 RPC, lookup lặp α=3 | Tự sửa chữa bản sao | Tìm file theo tên/từ khóa |
 | Provider record có TTL và republish | Resume khi đứt kết nối | Mã hóa, NAT traversal |
-| Chunking, manifest, `fileId` = hash manifest | Provider từng phần | Chống Sybil, cơ chế khuyến khích |
-| Giao thức TCP (4 lệnh), nhân bản R = 3, tải song song, kiểm tra hash, đổi nguồn khi lỗi | Kademlia Explorer | Đồng bộ thư mục |
-| Web UI + API HTTP/JSON trên node; cụm Docker 10–15 node | API KV tổng quát | |
+| Chunking 256 KiB, Manifest JSON, `fileId` = SHA-256 nội dung; hỗ trợ file rỗng | Provider từng phần | Chống Sybil, cơ chế khuyến khích |
+| Giao thức TCP (5 request), `COMMIT_FILE`, nhân bản R = 3 ngoài uploader, tải song song, kiểm tra hash, đổi nguồn khi lỗi | Kademlia Explorer | Đồng bộ thư mục |
+| Web UI + API HTTP/JSON theo mô hình job; cụm Docker 10–15 node | API KV tổng quát | |
 
 ## 5. Key Networking Challenge
 
@@ -41,10 +41,10 @@ KadShare là mạng P2P gồm các node tự tìm nhau bằng **Kademlia DHT**. 
 ## 6. Initial Design Sketch
 
 - **Transport:** cả hai. UDP cho RPC Kademlia (bản tin nhỏ, nhiều node, không cần giữ kết nối). TCP cho manifest và chunk (dữ liệu lớn, cần đúng thứ tự và kiểm soát luồng).
-- **Framing & format:** UDP nhị phân `magic | version | type | rpcId | senderId | length | payload`, datagram dưới khoảng 1200 byte. TCP nhị phân `magic | type | reqId | length | payload`, giới hạn `length`. HTTP/JSON giữa trình duyệt và node của mình.
-- **Lệnh (node → node):** UDP: `PING`, `FIND_NODE`, `FIND_VALUE`, `STORE` (provider record có TTL). TCP: `GET_MANIFEST`, `GET_BITFIELD` (peer giữ chunk nào), `GET_CHUNK`, `PUT_CHUNK` (nhờ nhân bản).
+- **Framing & format:** UDP nhị phân `magic | version | type | rpcId | senderId | length | payload`, datagram tối đa 1200 byte. TCP nhị phân `magic | version | type | reqId | length | payload`, payload tối đa 1 MiB. Manifest và HTTP metadata dùng JSON UTF-8.
+- **Lệnh (node → node):** UDP: `PING`, `FIND_NODE`, `FIND_VALUE`, `STORE` (provider record có TTL). TCP: `GET_MANIFEST`, `GET_CHUNK`, `PUT_MANIFEST`, `PUT_CHUNK`, `COMMIT_FILE`. Provider v1 luôn giữ bản đầy đủ nên bỏ `GET_BITFIELD`.
 - **Concurrency:** một thread nhận UDP đẩy việc sang executor; mỗi kết nối TCP một virtual thread (Java 21); RPC đang chờ trong `ConcurrentHashMap<rpcId, CompletableFuture>` kèm timeout; routing table khóa theo bucket hoặc `ReadWriteLock`; không giữ khóa khi gọi mạng.
-- **Client/server:** mỗi node là một tiến trình Java vừa là server (lắng nghe UDP/TCP/HTTP) vừa là client (gọi node khác). Node phục vụ Web UI tĩnh và API HTTP/JSON; trình duyệt là client điều khiển node của chính mình.
+- **Mô hình P2P:** không có server trung tâm; mỗi node là một tiến trình Java vừa nhận vừa gửi KDP/KTP, đồng thời phục vụ Web UI và HTTP API. Người dùng điều khiển node bằng trình duyệt; trình duyệt không join DHT.
 - **Language(s):** Java 21, chỉ dùng JDK cho phần mạng; Maven; Docker (multi-stage, `eclipse-temurin`).
 
 ## 7. Alternatives Considered
@@ -57,7 +57,7 @@ KadShare là mạng P2P gồm các node tự tìm nhau bằng **Kademlia DHT**. 
 | DHT khác (Chord, Pastry) | ✗ | Cũng O(log n). Chord cần giao thức ổn định vòng khi node ra vào; Kademlia cập nhật bảng định tuyến ngay từ truy vấn nhận được và có tiền lệ thực tế (Mainline DHT, IPFS) |
 | Consistent hashing, mọi node giữ danh sách thành viên | ✗ | Phải duy trì và đồng bộ danh sách thành viên |
 | Lưu cả file trong DHT | ✗ | Giá trị phải vừa datagram UDP; file lớn qua UDP phải tự cài độ tin cậy |
-| Provider record theo chunk | ✗ | File 50 MB khoảng 200 chunk = 200 lookup và `STORE`. Ta chọn record theo file; "peer giữ chunk nào" lấy qua `GET_BITFIELD` |
+| Provider record theo chunk | ✗ | File 50 MB khoảng 200 chunk sẽ tạo nhiều lookup/`STORE`. V1 chỉ công bố provider đã giữ và xác minh toàn file, nên một record theo file là đủ |
 | **Kademlia DHT + TCP truyền chunk** | ✓ | Tra cứu O(log n), tự tổ chức, chịu churn; DHT chỉ đường, TCP chở dữ liệu |
 
 ## 8. Ownership Plan
