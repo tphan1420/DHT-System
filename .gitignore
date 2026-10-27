@@ -37,3 +37,6 @@ venv/
 docker-compose.override.yml
 
 target/
+
+architecture-full.md 
+protocol-design-full.md 
