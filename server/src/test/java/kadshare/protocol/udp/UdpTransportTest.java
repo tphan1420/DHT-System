@@ -1,6 +1,7 @@
 package kadshare.protocol.udp;
 
 import kadshare.config.NodeConfig;
+import kadshare.dht.RoutingTable;
 import kadshare.model.NodeId;
 import org.junit.jupiter.api.Test;
 
@@ -27,9 +28,12 @@ class UdpTransportTest {
                 "127.0.0.1",
                 8080,
                 "",
+                20,
                 Path.of("target", "test-data"));
 
-        try (UdpTransport transport = new UdpTransport(config, serverId);
+        RoutingTable routingTable = new RoutingTable(serverId, config.dhtK());
+
+        try (UdpTransport transport = new UdpTransport(config, serverId, routingTable);
              DatagramSocket client = new DatagramSocket()) {
 
             transport.start();
@@ -59,6 +63,8 @@ class UdpTransportTest {
             assertEquals(ping.rpcId(), pong.rpcId());
             assertEquals(serverId, pong.senderId());
             assertEquals(0, pong.payload().length);
+            assertEquals(ping.senderId(), routingTable.closestTo(ping.senderId(), 1)
+                    .getFirst().nodeId());
         }
     }
 
@@ -73,10 +79,14 @@ class UdpTransportTest {
                 "127.0.0.1",
                 8080,
                 "",
+                20,
                 Path.of("target", "test-data"));
 
+        NodeId nodeId = NodeId.random();
+        RoutingTable routingTable = new RoutingTable(nodeId, config.dhtK());
+
         try (UdpTransport transport =
-                    new UdpTransport(config, NodeId.random())) {
+                    new UdpTransport(config, nodeId, routingTable)) {
             transport.start();
             transport.close();
 

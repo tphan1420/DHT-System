@@ -1,11 +1,14 @@
 package kadshare.protocol.udp;
 
 import kadshare.config.NodeConfig;
+import kadshare.dht.Contact;
+import kadshare.dht.RoutingTable;
 import kadshare.model.NodeId;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.Inet4Address;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
 import java.util.Objects;
@@ -13,11 +16,13 @@ import java.util.Objects;
 public final class UdpTransport implements  AutoCloseable{
     private final NodeConfig config;
     private final NodeId nodeId;
+    private final RoutingTable routingTable;
     private DatagramSocket socket;
 
-    public UdpTransport(NodeConfig config, NodeId nodeId) {
+    public UdpTransport(NodeConfig config, NodeId nodeId, RoutingTable routingTable) {
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId must not be null");
+        this.routingTable = Objects.requireNonNull(routingTable, "routingTable must not be null");
     }
 
     public void start() throws SocketException {
@@ -65,9 +70,12 @@ public final class UdpTransport implements  AutoCloseable{
 
     private void handlePing(KdpFrame frame, DatagramPacket packet) {
         if (frame.type() != KdpMessageType.PING
-                || frame.payload().length != 0) {
+                || frame.payload().length != 0
+                || frame.senderId().equals(nodeId)) {
             return;
         }
+
+        updateRoutingTable(frame, packet);
 
         KdpFrame pong = new KdpFrame(KdpMessageType.PONG,frame.rpcId(),nodeId, new byte[0]);
 
@@ -79,6 +87,15 @@ public final class UdpTransport implements  AutoCloseable{
         } catch (IOException exception) {
             // The requester may have disappeared; keep serving later packets.
         }
+    }
+
+    private void updateRoutingTable(KdpFrame frame, DatagramPacket packet) {
+        if (!(packet.getAddress() instanceof Inet4Address sourceAddress)) {
+            return;
+        }
+
+        Contact contact = new Contact(frame.senderId(), sourceAddress, packet.getPort());
+        routingTable.observe(contact);
     }
 
     @Override 
