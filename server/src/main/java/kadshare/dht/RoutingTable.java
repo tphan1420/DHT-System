@@ -106,6 +106,15 @@ public final class RoutingTable {
         return buckets[bucketIndex].snapshot();
     }
 
+    /** Returns a stable snapshot of every contact without retaining bucket locks. */
+    public List<Contact> contactsSnapshot() {
+        List<Contact> contacts = new ArrayList<>();
+        for (KBucket bucket : buckets) {
+            contacts.addAll(bucket.snapshot());
+        }
+        return List.copyOf(contacts);
+    }
+
     public Contact oldestContactFor(NodeId candidateId) {
         int index = bucketIndex(candidateId);
         return buckets[index].oldestContact();
