@@ -1,6 +1,7 @@
 package kadshare.app;
 
 import kadshare.config.NodeConfig;
+import kadshare.dht.RoutingTable;
 import kadshare.model.NodeId;
 import kadshare.protocol.udp.UdpTransport;
 
@@ -14,7 +15,8 @@ public final class NodeMain {
     public static void main(String[] args) {
         NodeConfig config = NodeConfig.fromEnvironment();
         NodeId nodeId = NodeId.random();
-        UdpTransport transport = new UdpTransport(config, nodeId);
+        RoutingTable routingTable = new RoutingTable(nodeId, config.dhtK());
+        UdpTransport transport = new UdpTransport(config, nodeId, routingTable);
 
         try {
             transport.start();

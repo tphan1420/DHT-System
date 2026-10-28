@@ -12,6 +12,7 @@ public record NodeConfig(
         String httpBindAddress,
         int httpPort,
         String bootstrap,
+        int dhtK,
         Path dataDirectory
 ) {
     public enum NodeMode {
@@ -29,6 +30,9 @@ public record NodeConfig(
         validatePort(udpPort, "NODE_UDP_PORT");
         validatePort(tcpPort, "NODE_TCP_PORT");
         validatePort(httpPort, "HTTP_PORT");
+        if (dhtK < 1) {
+            throw new IllegalArgumentException("DHT_K must be positive");
+        }
 
         if (mode == NodeMode.JOIN && (bootstrap == null || bootstrap.isBlank())) {
             throw new IllegalArgumentException(
@@ -52,6 +56,7 @@ public record NodeConfig(
                 value(env, "HTTP_BIND_ADDRESS", "127.0.0.1"),
                 port(env, "HTTP_PORT", 8080),
                 value(env, "NODE_BOOTSTRAP", ""),
+                positiveInt(env, "DHT_K", 20),
                 Path.of(value(env, "NODE_DATA_DIR", "./data"))
         );
     }
@@ -63,6 +68,18 @@ public record NodeConfig(
     }
 
     private static int port(Map<String, String> env, String name, int defaultValue) {
+        return integer(env, name, defaultValue);
+    }
+
+    private static int positiveInt(Map<String, String> env, String name, int defaultValue) {
+        int parsed = integer(env, name, defaultValue);
+        if (parsed < 1) {
+            throw new IllegalArgumentException(name + " must be positive");
+        }
+        return parsed;
+    }
+
+    private static int integer(Map<String, String> env, String name, int defaultValue) {
         try {
             return Integer.parseInt(value(env, name, String.valueOf(defaultValue)));
         } catch (NumberFormatException exception) {
