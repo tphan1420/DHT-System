@@ -13,11 +13,12 @@ import java.net.InetSocketAddress;
 import java.net.SocketException;
 import java.util.Objects;
 
-public final class UdpTransport implements  AutoCloseable{
+public final class UdpTransport implements  AutoCloseable {
     private final NodeConfig config;
     private final NodeId nodeId;
     private final RoutingTable routingTable;
     private DatagramSocket socket;
+    private volatile KdpResponseHandler responseHandler;
 
     public UdpTransport(NodeConfig config, NodeId nodeId, RoutingTable routingTable) {
         this.config = Objects.requireNonNull(config, "config must not be null");
@@ -61,16 +62,40 @@ public final class UdpTransport implements  AutoCloseable{
 
             try {
                 KdpFrame frame = KdpFrameCodec.decode(packet.getData(), packet.getLength());
-                handlePing(frame, packet);
+                handleFrame(frame, packet);
             } catch (IllegalArgumentException exception) {
                 // Drop malformed datagrams; the node continues serving later packets.
             }
         }
     }
 
+    public void send(KdpFrame frame, Inet4Address address, int port) throws IOException {
+        Objects.requireNonNull(frame, "frame must not be null");
+        Objects.requireNonNull(address, "address must not be null");
+
+        if (port < 1 || port > 65_535) {
+            throw new IllegalArgumentException("port must be between 1 and 65535");
+        }
+
+        DatagramSocket currentSocket = socket;
+        if (currentSocket == null || currentSocket.isClosed()) {
+            throw new IllegalStateException("UDP transport is not started");
+        }
+
+        byte[] data = KdpFrameCodec.encode(frame);
+        DatagramPacket packet = new DatagramPacket(data, data.length, address, port);
+        currentSocket.send(packet);
+    }
+
+    private void handleFrame(KdpFrame frame, DatagramPacket packet){
+        switch (frame.type()) {
+            case PING -> handlePing(frame, packet);
+            case PONG -> handlePong(frame, packet);
+        }
+    }
+
     private void handlePing(KdpFrame frame, DatagramPacket packet) {
-        if (frame.type() != KdpMessageType.PING
-                || frame.payload().length != 0
+        if (    frame.payload().length != 0
                 || frame.senderId().equals(nodeId)) {
             return;
         }
@@ -89,6 +114,25 @@ public final class UdpTransport implements  AutoCloseable{
         }
     }
 
+    private void handlePong(KdpFrame frame, DatagramPacket packet) {
+        if (frame.payload().length != 0
+                || frame.senderId().equals(nodeId)
+                || !(packet.getAddress() instanceof Inet4Address sourceAddress)) {
+            return;
+        }
+
+        KdpResponseHandler handler = responseHandler;
+        if (handler == null) {
+            return;
+        }
+
+        try {
+            handler.onResponse(frame, sourceAddress, packet.getPort());
+        } catch (RuntimeException exception) {
+            // A callback failure must not stop the UDP receive loop.
+        }
+    }
+
     private void updateRoutingTable(KdpFrame frame, DatagramPacket packet) {
         if (!(packet.getAddress() instanceof Inet4Address sourceAddress)) {
             return;
@@ -101,5 +145,9 @@ public final class UdpTransport implements  AutoCloseable{
     @Override 
     public void close(){
         if(socket != null) socket.close();
+    }
+
+    public void setResponseHandler(KdpResponseHandler responseHandler ){
+        this.responseHandler = Objects.requireNonNull( responseHandler, "responseHandler must not be null" ) ;
     }
 }

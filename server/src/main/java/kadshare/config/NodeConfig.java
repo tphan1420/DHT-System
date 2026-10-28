@@ -13,6 +13,8 @@ public record NodeConfig(
         int httpPort,
         String bootstrap,
         int dhtK,
+        int rpcTimeoutMs,
+        int rpcMaxRetries,
         Path dataDirectory
 ) {
     public enum NodeMode {
@@ -32,6 +34,12 @@ public record NodeConfig(
         validatePort(httpPort, "HTTP_PORT");
         if (dhtK < 1) {
             throw new IllegalArgumentException("DHT_K must be positive");
+        }
+        if (rpcTimeoutMs < 1) {
+            throw new IllegalArgumentException("RPC_TIMEOUT_MS must be positive");
+        }
+        if (rpcMaxRetries < 0) {
+            throw new IllegalArgumentException("RPC_MAX_RETRIES must not be negative");
         }
 
         if (mode == NodeMode.JOIN && (bootstrap == null || bootstrap.isBlank())) {
@@ -57,6 +65,8 @@ public record NodeConfig(
                 port(env, "HTTP_PORT", 8080),
                 value(env, "NODE_BOOTSTRAP", ""),
                 positiveInt(env, "DHT_K", 20),
+                positiveInt(env, "RPC_TIMEOUT_MS", 2_000),
+                nonNegativeInt(env, "RPC_MAX_RETRIES", 1),
                 Path.of(value(env, "NODE_DATA_DIR", "./data"))
         );
     }
@@ -75,6 +85,14 @@ public record NodeConfig(
         int parsed = integer(env, name, defaultValue);
         if (parsed < 1) {
             throw new IllegalArgumentException(name + " must be positive");
+        }
+        return parsed;
+    }
+
+    private static int nonNegativeInt(Map<String, String> env, String name, int defaultValue) {
+        int parsed = integer(env, name, defaultValue);
+        if (parsed < 0) {
+            throw new IllegalArgumentException(name + " must not be negative");
         }
         return parsed;
     }
