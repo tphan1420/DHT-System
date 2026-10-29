@@ -1,6 +1,7 @@
 package kadshare.protocol.udp;
 
 import kadshare.config.NodeConfig;
+import kadshare.dht.Contact;
 import kadshare.dht.RoutingTable;
 import kadshare.model.NodeId;
 import org.junit.jupiter.api.Test;
@@ -11,6 +12,7 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -21,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class UdpTransportTest {
+    // Verifies a valid inbound PING receives a matching PONG and updates routing.
     @Test
     void repliesPongToPing() throws Exception {
         int port = freeUdpPort();
@@ -76,6 +79,7 @@ class UdpTransportTest {
         }
     }
 
+    // Verifies closing the transport releases its UDP port.
     @Test
     void closeReleasesUdpPort() throws Exception {
         int port = freeUdpPort();
@@ -107,6 +111,7 @@ class UdpTransportTest {
         }
     }
 
+    // Verifies a valid PONG is forwarded with its source endpoint.
     @Test
     void forwardsValidPongToResponseHandler() throws Exception {
         int port = freeUdpPort();
@@ -146,6 +151,7 @@ class UdpTransportTest {
         }
     }
 
+    // Verifies a PONG payload is rejected before invoking the response handler.
     @Test
     void dropsPongWithPayloadBeforeCallingResponseHandler() throws Exception {
         int port = freeUdpPort();
@@ -169,6 +175,48 @@ class UdpTransportTest {
 
             assertFalse(handlerCalled.await(300, TimeUnit.MILLISECONDS),
                     "PONG with a payload must be dropped");
+        }
+    }
+
+    // Verifies inbound FIND_NODE returns contacts nearest to its target.
+    @Test
+    void repliesClosestContactsToFindNode() throws Exception {
+        int port = freeUdpPort();
+        NodeId serverId = NodeId.random();
+        NodeConfig config = new NodeConfig(
+                NodeConfig.NodeMode.CREATE, "127.0.0.1", port, 4001,
+                "127.0.0.1", 8080, "", 20, 2_000, 1,
+                Path.of("target", "test-data"));
+        RoutingTable routingTable = new RoutingTable(serverId, config.dhtK());
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        Contact first = new Contact(NodeId.random(), (java.net.Inet4Address) loopback, 4_001);
+        Contact second = new Contact(NodeId.random(), (java.net.Inet4Address) loopback, 4_002);
+        routingTable.observe(first);
+        routingTable.observe(second);
+
+        try (UdpTransport transport = new UdpTransport(config, serverId, routingTable);
+             DatagramSocket client = new DatagramSocket()) {
+            transport.start();
+            client.setSoTimeout(1_000);
+
+            KdpFrame request = new KdpFrame(
+                    KdpMessageType.FIND_NODE,
+                    456L,
+                    NodeId.random(),
+                    FindNodePayloadCodec.encodeRequest(first.nodeId()));
+            sendFrame(client, request, port);
+
+            byte[] data = new byte[KdpFrameCodec.MAX_DATAGRAM_LENGTH + 1];
+            DatagramPacket packet = new DatagramPacket(data, data.length);
+            client.receive(packet);
+            KdpFrame response = KdpFrameCodec.decode(packet.getData(), packet.getLength());
+            FindNodePayloadCodec.FindNodeResponse payload =
+                    FindNodePayloadCodec.decodeResponse(response.payload());
+
+            assertEquals(KdpMessageType.FIND_NODE_RESP, response.type());
+            assertEquals(request.rpcId(), response.rpcId());
+            assertEquals(KdpStatus.OK, payload.status());
+            assertTrue(payload.contacts().containsAll(List.of(first, second)));
         }
     }
 

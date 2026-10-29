@@ -6,6 +6,7 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -16,6 +17,7 @@ import kadshare.model.NodeId;
 import kadshare.protocol.udp.KdpFrame;
 import kadshare.protocol.udp.KdpFrameCodec;
 import kadshare.protocol.udp.KdpMessageType;
+import kadshare.protocol.udp.FindNodePayloadCodec;
 import kadshare.protocol.udp.UdpTransport;
 import org.junit.jupiter.api.Test;
 
@@ -24,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class RpcClientTest {
+    // Verifies one retry uses the same rpcId before completing with a timeout.
     @Test
     void retriesPingOnceThenCompletesExceptionallyOnTimeout() throws Exception {
         int localPort = freeUdpPort();
@@ -59,6 +62,62 @@ class RpcClientTest {
                     ExecutionException.class,
                     () -> result.get(1, TimeUnit.SECONDS));
             assertInstanceOf(TimeoutException.class, exception.getCause());
+        }
+    }
+
+    // Verifies a matching FIND_NODE response completes with its contacts.
+    @Test
+    void completesFindNodeWithContactsFromMatchingResponse() throws Exception {
+        int localPort = freeUdpPort();
+        NodeId localNodeId = NodeId.random();
+        NodeConfig config = new NodeConfig(
+                NodeConfig.NodeMode.CREATE, "127.0.0.1", localPort, 4001,
+                "127.0.0.1", 8080, "", 20, 500, 1,
+                Path.of("target", "test-data"));
+        RoutingTable routingTable = new RoutingTable(localNodeId, config.dhtK());
+
+        try (UdpTransport transport = new UdpTransport(config, localNodeId, routingTable);
+             DatagramSocket peerSocket = new DatagramSocket(
+                     new InetSocketAddress("127.0.0.1", 0))) {
+            NodeId peerId = NodeId.random();
+            Contact peer = new Contact(
+                    peerId,
+                    (Inet4Address) InetAddress.getByName("127.0.0.1"),
+                    peerSocket.getLocalPort());
+            Contact returnedContact = new Contact(
+                    NodeId.random(),
+                    (Inet4Address) InetAddress.getByName("127.0.0.1"),
+                    4_000);
+            RpcClient rpcClient = new RpcClient(config, localNodeId, transport);
+            transport.setResponseHandler(rpcClient);
+            transport.start();
+            peerSocket.setSoTimeout(1_000);
+
+            NodeId target = NodeId.random();
+            CompletableFuture<List<Contact>> result = rpcClient.findNode(peer, target);
+
+            byte[] requestBytes = new byte[256];
+            DatagramPacket requestPacket = new DatagramPacket(requestBytes, requestBytes.length);
+            peerSocket.receive(requestPacket);
+            KdpFrame request = KdpFrameCodec.decode(
+                    requestPacket.getData(), requestPacket.getLength());
+
+            assertEquals(KdpMessageType.FIND_NODE, request.type());
+            assertEquals(target, FindNodePayloadCodec.decodeRequest(request.payload()));
+
+            KdpFrame response = new KdpFrame(
+                    KdpMessageType.FIND_NODE_RESP,
+                    request.rpcId(),
+                    peerId,
+                    FindNodePayloadCodec.encodeResponse(List.of(returnedContact)));
+            byte[] responseBytes = KdpFrameCodec.encode(response);
+            peerSocket.send(new DatagramPacket(
+                    responseBytes,
+                    responseBytes.length,
+                    requestPacket.getAddress(),
+                    requestPacket.getPort()));
+
+            assertEquals(List.of(returnedContact), result.get(1, TimeUnit.SECONDS));
         }
     }
 

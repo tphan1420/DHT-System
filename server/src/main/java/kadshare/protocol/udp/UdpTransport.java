@@ -11,6 +11,7 @@ import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
+import java.util.List;
 import java.util.Objects;
 
 public final class UdpTransport implements  AutoCloseable {
@@ -90,7 +91,8 @@ public final class UdpTransport implements  AutoCloseable {
     private void handleFrame(KdpFrame frame, DatagramPacket packet){
         switch (frame.type()) {
             case PING -> handlePing(frame, packet);
-            case PONG -> handlePong(frame, packet);
+            case FIND_NODE -> handleFindNode(frame, packet);
+            case PONG, FIND_NODE_RESP, ERROR -> handleResponse(frame, packet);
         }
     }
 
@@ -114,10 +116,47 @@ public final class UdpTransport implements  AutoCloseable {
         }
     }
 
-    private void handlePong(KdpFrame frame, DatagramPacket packet) {
-        if (frame.payload().length != 0
-                || frame.senderId().equals(nodeId)
+    private void handleFindNode(KdpFrame frame, DatagramPacket packet) {
+        if (frame.senderId().equals(nodeId)
                 || !(packet.getAddress() instanceof Inet4Address sourceAddress)) {
+            return;
+        }
+
+        NodeId target;
+        try {
+            target = FindNodePayloadCodec.decodeRequest(frame.payload());
+        } catch (IllegalArgumentException exception) {
+            sendError(frame.rpcId(), sourceAddress, packet.getPort(), KdpStatus.BAD_REQUEST);
+            return;
+        }
+
+        updateRoutingTable(frame, packet);
+
+        int limit = Math.min(config.dhtK(), FindNodePayloadCodec.MAX_CONTACTS);
+        List<Contact> contacts = routingTable.closestTo(target, limit + 1).stream()
+                .filter(contact -> !contact.nodeId().equals(frame.senderId()))
+                .limit(limit)
+                .toList();
+
+        KdpFrame response = new KdpFrame(
+                KdpMessageType.FIND_NODE_RESP,
+                frame.rpcId(),
+                nodeId,
+                FindNodePayloadCodec.encodeResponse(contacts));
+        sendResponse(response, sourceAddress, packet.getPort());
+    }
+
+    private void handleResponse(KdpFrame frame, DatagramPacket packet) {
+        if (frame.senderId().equals(nodeId)
+                || !(packet.getAddress() instanceof Inet4Address sourceAddress)) {
+            return;
+        }
+
+        if (frame.type() == KdpMessageType.PONG && frame.payload().length != 0) {
+            return;
+        }
+
+        if (frame.type() == KdpMessageType.ERROR && !isErrorPayload(frame.payload())) {
             return;
         }
 
@@ -130,6 +169,35 @@ public final class UdpTransport implements  AutoCloseable {
             handler.onResponse(frame, sourceAddress, packet.getPort());
         } catch (RuntimeException exception) {
             // A callback failure must not stop the UDP receive loop.
+        }
+    }
+
+    private boolean isErrorPayload(byte[] payload) {
+        if (payload.length != 1) {
+            return false;
+        }
+
+        try {
+            return KdpStatus.fromWireValue(Byte.toUnsignedInt(payload[0])) != KdpStatus.OK;
+        } catch (IllegalArgumentException exception) {
+            return false;
+        }
+    }
+
+    private void sendError(long rpcId, Inet4Address address, int port, KdpStatus status) {
+        KdpFrame error = new KdpFrame(
+                KdpMessageType.ERROR,
+                rpcId,
+                nodeId,
+                new byte[] {(byte) status.wireValue()});
+        sendResponse(error, address, port);
+    }
+
+    private void sendResponse(KdpFrame frame, Inet4Address address, int port) {
+        try {
+            send(frame, address, port);
+        } catch (IOException | RuntimeException exception) {
+            // The requester may have disappeared; keep serving later packets.
         }
     }
 

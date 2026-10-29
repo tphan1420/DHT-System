@@ -2,6 +2,7 @@ package kadshare.dht;
 
 import java.io.IOException;
 import java.net.Inet4Address;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -10,9 +11,11 @@ import java.util.concurrent.TimeoutException;
 
 import kadshare.config.NodeConfig;
 import kadshare.model.NodeId;
+import kadshare.protocol.udp.FindNodePayloadCodec;
 import kadshare.protocol.udp.KdpFrame;
 import kadshare.protocol.udp.KdpMessageType;
 import kadshare.protocol.udp.KdpResponseHandler;
+import kadshare.protocol.udp.KdpStatus;
 import kadshare.protocol.udp.UdpTransport;
 
 public final class RpcClient implements KdpResponseHandler {
@@ -75,6 +78,7 @@ public final class RpcClient implements KdpResponseHandler {
 
         Contact expectedPeer = request.expectedPeer();
         if (frame.type() != request.expectedResponseType()
+                && frame.type() != KdpMessageType.ERROR
                 || !frame.senderId().equals(expectedPeer.nodeId())
                 || !sourceAddress.equals(expectedPeer.address())
                 || sourcePort != expectedPeer.udpPort()) {
@@ -93,12 +97,57 @@ public final class RpcClient implements KdpResponseHandler {
                 KdpMessageType.PONG,
                 new byte[0]);
 
+        return sendAndAwait(request)
+                .thenApply(this::requireSuccess)
+                .thenApply(ignored -> null);
+    }
+
+    public CompletableFuture<List<Contact>> findNode(Contact peer, NodeId target) {
+        Objects.requireNonNull(target, "target must not be null");
+
+        PendingRpc request = registerPendingRpc(
+                peer,
+                KdpMessageType.FIND_NODE,
+                KdpMessageType.FIND_NODE_RESP,
+                FindNodePayloadCodec.encodeRequest(target));
+
+        return sendAndAwait(request)
+                .thenApply(this::requireSuccess)
+                .thenApply(frame -> FindNodePayloadCodec.decodeResponse(frame.payload()))
+                .thenApply(this::requireSuccessfulFindNodeResponse);
+    }
+
+    private CompletableFuture<KdpFrame> sendAndAwait(PendingRpc request) {
         send(request);
         if (!request.completion().isDone()) {
             startTimeoutRetryLoop(request);
         }
+        return request.completion();
+    }
 
-        return request.completion().thenApply(ignored -> null);
+    private KdpFrame requireSuccess(KdpFrame response) {
+        if (response.type() != KdpMessageType.ERROR) {
+            return response;
+        }
+
+        byte[] payload = response.payload();
+        if (payload.length != 1) {
+            throw new IllegalArgumentException("KDP ERROR has an invalid payload");
+        }
+
+        KdpStatus status = KdpStatus.fromWireValue(Byte.toUnsignedInt(payload[0]));
+        if (status == KdpStatus.OK) {
+            throw new IllegalArgumentException("KDP ERROR must not contain OK");
+        }
+        throw new KdpRemoteException(status);
+    }
+
+    private List<Contact> requireSuccessfulFindNodeResponse(
+        FindNodePayloadCodec.FindNodeResponse response) {
+        if (response.status() != KdpStatus.OK) {
+            throw new KdpRemoteException(response.status());
+        }
+        return response.contacts();
     }
 
     private void send(PendingRpc request) {

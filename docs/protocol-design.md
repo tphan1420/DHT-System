@@ -144,6 +144,11 @@ Các enum/state và field chi tiết của từng loại job tuân theo bản đ
 | `0x07` | `STORE` | `key(32), tcpPort(2), ttl(4)` | `STORE_RESP` (`0x08`) | Tự công bố provider record |
 | `0x7F` | `ERROR` | `status(1)` | — | Lỗi request KDP hợp lệ về framing |
 
+`FIND_NODE` có payload `target(32)`. Payload `FIND_NODE_RESP` gồm `status(1)`; khi
+`status = OK`, theo sau là `count(1)` và `Contact × count`. Mỗi `Contact` là
+`nodeId(32) + ip(4) + udpPort(2)`; `count` tối đa `min(k, 30)`. Khi status khác
+`OK`, payload response chỉ chứa status.
+
 `STORE` lấy IP từ datagram nguồn và chỉ cho sender tự công bố. Provider record có TTL, được republish và chỉ được tạo sau khi node giữ bản đầy đủ đã xác minh.
 
 ### 4.2 KTP/1
