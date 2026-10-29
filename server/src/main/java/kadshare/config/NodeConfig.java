@@ -13,6 +13,7 @@ public record NodeConfig(
         int httpPort,
         String bootstrap,
         int dhtK,
+        int providerTtlSeconds,
         int rpcTimeoutMs,
         int rpcMaxRetries,
         Path dataDirectory
@@ -35,6 +36,9 @@ public record NodeConfig(
         if (dhtK < 1) {
             throw new IllegalArgumentException("DHT_K must be positive");
         }
+        if (providerTtlSeconds < 1) {
+            throw new IllegalArgumentException("PROVIDER_TTL_SEC must be positive");
+        }
         if (rpcTimeoutMs < 1) {
             throw new IllegalArgumentException("RPC_TIMEOUT_MS must be positive");
         }
@@ -46,6 +50,14 @@ public record NodeConfig(
             throw new IllegalArgumentException(
                     "NODE_BOOTSTRAP is required when NODE_MODE=join");
         }
+    }
+
+    public NodeConfig(
+            NodeMode mode, String bindAddress, int udpPort, int tcpPort,
+            String httpBindAddress, int httpPort, String bootstrap, int dhtK,
+            int rpcTimeoutMs, int rpcMaxRetries, Path dataDirectory) {
+        this(mode, bindAddress, udpPort, tcpPort, httpBindAddress, httpPort,
+                bootstrap, dhtK, 86_400, rpcTimeoutMs, rpcMaxRetries, dataDirectory);
     }
 
     public static NodeConfig fromEnvironment() {
@@ -65,6 +77,7 @@ public record NodeConfig(
                 port(env, "HTTP_PORT", 8080),
                 value(env, "NODE_BOOTSTRAP", ""),
                 positiveInt(env, "DHT_K", 20),
+                positiveInt(env, "PROVIDER_TTL_SEC", 86_400),
                 positiveInt(env, "RPC_TIMEOUT_MS", 2_000),
                 nonNegativeInt(env, "RPC_MAX_RETRIES", 1),
                 Path.of(value(env, "NODE_DATA_DIR", "./data"))

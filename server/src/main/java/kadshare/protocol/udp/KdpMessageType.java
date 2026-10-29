@@ -6,6 +6,10 @@ public enum KdpMessageType {
     PONG(0x02),
     FIND_NODE(0x03),
     FIND_NODE_RESP(0x04),
+    FIND_VALUE(0x05),
+    FIND_VALUE_RESP(0x06),
+    STORE(0x07),
+    STORE_RESP(0x08),
     ERROR(0x7F);
 
     private final int wireValue;

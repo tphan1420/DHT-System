@@ -12,10 +12,12 @@ import java.util.concurrent.TimeoutException;
 import kadshare.config.NodeConfig;
 import kadshare.model.NodeId;
 import kadshare.protocol.udp.FindNodePayloadCodec;
+import kadshare.protocol.udp.FindValuePayloadCodec;
 import kadshare.protocol.udp.KdpFrame;
 import kadshare.protocol.udp.KdpMessageType;
 import kadshare.protocol.udp.KdpResponseHandler;
 import kadshare.protocol.udp.KdpStatus;
+import kadshare.protocol.udp.StorePayloadCodec;
 import kadshare.protocol.udp.UdpTransport;
 
 public final class RpcClient implements KdpResponseHandler {
@@ -117,6 +119,37 @@ public final class RpcClient implements KdpResponseHandler {
                 .thenApply(this::requireSuccessfulFindNodeResponse);
     }
 
+    public CompletableFuture<FindValuePayloadCodec.FindValueResponse> findValue(
+            Contact peer,
+            NodeId key) {
+        Objects.requireNonNull(key, "key must not be null");
+
+        PendingRpc request = registerPendingRpc(
+                peer,
+                KdpMessageType.FIND_VALUE,
+                KdpMessageType.FIND_VALUE_RESP,
+                FindValuePayloadCodec.encodeRequest(key));
+
+        return sendAndAwait(request)
+                .thenApply(this::requireSuccess)
+                .thenApply(frame -> FindValuePayloadCodec.decodeResponse(frame.payload()))
+                .thenApply(this::requireSuccessfulFindValueResponse);
+    }
+
+    public CompletableFuture<Integer> store(Contact peer, NodeId key, int tcpPort, int requestedTtlSeconds) {
+        PendingRpc request = registerPendingRpc(
+                peer,
+                KdpMessageType.STORE,
+                KdpMessageType.STORE_RESP,
+                StorePayloadCodec.encodeRequest(key, tcpPort, requestedTtlSeconds));
+
+        return sendAndAwait(request)
+                .thenApply(this::requireSuccess)
+                .thenApply(frame -> StorePayloadCodec.decodeResponse(frame.payload()))
+                .thenApply(this::requireSuccessfulStoreResponse)
+                .thenApply(StorePayloadCodec.StoreResponse::grantedTtlSeconds);
+    }
+
     private CompletableFuture<KdpFrame> sendAndAwait(PendingRpc request) {
         send(request);
         if (!request.completion().isDone()) {
@@ -148,6 +181,22 @@ public final class RpcClient implements KdpResponseHandler {
             throw new KdpRemoteException(response.status());
         }
         return response.contacts();
+    }
+
+    private FindValuePayloadCodec.FindValueResponse requireSuccessfulFindValueResponse(
+            FindValuePayloadCodec.FindValueResponse response) {
+        if (response.status() != KdpStatus.OK) {
+            throw new KdpRemoteException(response.status());
+        }
+        return response;
+    }
+
+    private StorePayloadCodec.StoreResponse requireSuccessfulStoreResponse(
+            StorePayloadCodec.StoreResponse response) {
+        if (response.status() != KdpStatus.OK) {
+            throw new KdpRemoteException(response.status());
+        }
+        return response;
     }
 
     private void send(PendingRpc request) {

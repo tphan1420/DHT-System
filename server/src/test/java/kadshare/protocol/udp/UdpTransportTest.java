@@ -2,6 +2,8 @@ package kadshare.protocol.udp;
 
 import kadshare.config.NodeConfig;
 import kadshare.dht.Contact;
+import kadshare.dht.ProviderEntry;
+import kadshare.dht.ProviderStore;
 import kadshare.dht.RoutingTable;
 import kadshare.model.NodeId;
 import org.junit.jupiter.api.Test;
@@ -12,6 +14,7 @@ import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -217,6 +220,84 @@ class UdpTransportTest {
             assertEquals(request.rpcId(), response.rpcId());
             assertEquals(KdpStatus.OK, payload.status());
             assertTrue(payload.contacts().containsAll(List.of(first, second)));
+        }
+    }
+
+    // Verifies FIND_VALUE returns live providers before falling back to contacts.
+    @Test
+    void repliesProvidersToFindValueWhenTheKeyIsKnown() throws Exception {
+        int port = freeUdpPort();
+        NodeId serverId = NodeId.random();
+        NodeConfig config = new NodeConfig(
+                NodeConfig.NodeMode.CREATE, "127.0.0.1", port, 4001,
+                "127.0.0.1", 8080, "", 20, 2_000, 1,
+                Path.of("target", "test-data"));
+        RoutingTable routingTable = new RoutingTable(serverId, config.dhtK());
+        ProviderStore providers = new ProviderStore(Duration.ofMinutes(1));
+        NodeId key = NodeId.random();
+        ProviderEntry provider = new ProviderEntry(
+                NodeId.random(),
+                (java.net.Inet4Address) InetAddress.getByName("127.0.0.1"),
+                4_001);
+        providers.publish(key, provider);
+
+        try (UdpTransport transport = new UdpTransport(config, serverId, routingTable, providers);
+             DatagramSocket client = new DatagramSocket()) {
+            transport.start();
+            client.setSoTimeout(1_000);
+            KdpFrame request = new KdpFrame(
+                    KdpMessageType.FIND_VALUE, 789L, NodeId.random(),
+                    FindValuePayloadCodec.encodeRequest(key));
+            sendFrame(client, request, port);
+
+            byte[] data = new byte[KdpFrameCodec.MAX_DATAGRAM_LENGTH + 1];
+            DatagramPacket packet = new DatagramPacket(data, data.length);
+            client.receive(packet);
+            KdpFrame response = KdpFrameCodec.decode(packet.getData(), packet.getLength());
+            FindValuePayloadCodec.FindValueResponse payload =
+                    FindValuePayloadCodec.decodeResponse(response.payload());
+
+            assertEquals(KdpMessageType.FIND_VALUE_RESP, response.type());
+            assertEquals(FindValuePayloadCodec.EntryKind.PROVIDER, payload.kind());
+            assertEquals(List.of(provider), payload.providers());
+        }
+    }
+
+    // Verifies inbound STORE grants a capped TTL and saves the sender-derived provider record.
+    @Test
+    void storesProviderFromInboundStoreRequest() throws Exception {
+        int port = freeUdpPort();
+        NodeId serverId = NodeId.random();
+        NodeConfig config = new NodeConfig(
+                NodeConfig.NodeMode.CREATE, "127.0.0.1", port, 4001,
+                "127.0.0.1", 8080, "", 20, 60, 2_000, 1,
+                Path.of("target", "test-data"));
+        RoutingTable routingTable = new RoutingTable(serverId, config.dhtK());
+        ProviderStore providers = new ProviderStore(Duration.ofMinutes(1));
+        NodeId key = NodeId.random();
+        NodeId senderId = NodeId.random();
+
+        try (UdpTransport transport = new UdpTransport(config, serverId, routingTable, providers);
+             DatagramSocket client = new DatagramSocket()) {
+            transport.start();
+            client.setSoTimeout(1_000);
+            KdpFrame request = new KdpFrame(
+                    KdpMessageType.STORE, 1_000L, senderId,
+                    StorePayloadCodec.encodeRequest(key, 4_001, 120));
+            sendFrame(client, request, port);
+
+            byte[] data = new byte[KdpFrameCodec.MAX_DATAGRAM_LENGTH + 1];
+            DatagramPacket packet = new DatagramPacket(data, data.length);
+            client.receive(packet);
+            KdpFrame response = KdpFrameCodec.decode(packet.getData(), packet.getLength());
+
+            assertEquals(KdpMessageType.STORE_RESP, response.type());
+            assertEquals(new StorePayloadCodec.StoreResponse(KdpStatus.OK, 60),
+                    StorePayloadCodec.decodeResponse(response.payload()));
+            assertEquals(List.of(new ProviderEntry(
+                    senderId,
+                    (java.net.Inet4Address) InetAddress.getByName("127.0.0.1"),
+                    4_001)), providers.find(key, 1));
         }
     }
 

@@ -149,7 +149,21 @@ Các enum/state và field chi tiết của từng loại job tuân theo bản đ
 `nodeId(32) + ip(4) + udpPort(2)`; `count` tối đa `min(k, 30)`. Khi status khác
 `OK`, payload response chỉ chứa status.
 
+`FIND_VALUE` có payload `key(32)`. Payload `FIND_VALUE_RESP` gồm `status(1)`; khi
+`status = OK`, theo sau là `kind(1)`, `count(1)` và entry × count. `kind = 0` là
+`ProviderEntry` (`nodeId(32) + ip(4) + tcpPort(2)`), `kind = 1` là `Contact`.
+Khi có provider còn hạn, response trả kind provider; nếu không có thì trả kind contact,
+kể cả khi count bằng 0. `count` tối đa `min(k, 30)`.
+
 `STORE` lấy IP từ datagram nguồn và chỉ cho sender tự công bố. Provider record có TTL, được republish và chỉ được tạo sau khi node giữ bản đầy đủ đã xác minh.
+
+Chi tiết wire format của `STORE`: request là `key(32) + tcpPort(2) + requestedTtlSeconds(4)`;
+TTL là số nguyên unsigned big-endian và phải lớn hơn 0. Node nhận chỉ tự công bố cho sender:
+provider được tạo từ `senderId`, IP của datagram nguồn và `tcpPort` trong payload. Nó cấp
+`min(requestedTtlSeconds, PROVIDER_TTL_SEC)`, lưu record với đúng TTL đã cấp, rồi trả
+`STORE_RESP`: `status(1) + grantedTtlSeconds(4)` khi `status = OK`; khi lỗi response chỉ có
+`status(1)`. Record mới vượt giới hạn provider/key hoặc key/node trả `STORAGE_FULL`; record cùng
+`(key, senderId)` luôn được phép refresh, nên retry UDP là idempotent.
 
 ### 4.2 KTP/1
 
