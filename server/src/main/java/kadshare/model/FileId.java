@@ -3,7 +3,7 @@ package kadshare.model;
 import java.util.HexFormat;
 import java.util.Objects;
 
-/** Định danh theo SHA-256 nội dung file, không phụ thuộc tên hay Manifest. */
+
 public record FileId(String hex) {
     public static final int BYTE_LENGTH = 32;
     public static final String EMPTY_SHA256 =
@@ -16,7 +16,7 @@ public record FileId(String hex) {
         } 
     }
 
-    /** Nhận 32 byte hash, KHÔNG phải nội dung file và không băm lại hash. */
+
     public static FileId fromBytes(byte[] hash) {
         Objects.requireNonNull(hash, "hash");
         if (hash.length != BYTE_LENGTH) {
@@ -25,7 +25,6 @@ public record FileId(String hex) {
         return new FileId(HexFormat.of().formatHex(hash));
     }
 
-    /** Mỗi lần trả một mảng mới để bên gọi không sửa được ID đang lưu. */
     public byte[] toBytes() {
         return HexFormat.of().parseHex(hex);
     }
