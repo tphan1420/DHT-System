@@ -13,6 +13,7 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -24,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class UdpTransportTest {
     // Verifies a valid inbound PING receives a matching PONG and updates routing.
@@ -307,9 +309,113 @@ class UdpTransportTest {
                 data, data.length, InetAddress.getByName("127.0.0.1"), port));
     }
 
+    @Test
+    void malformedKnownRequestsReturnBadRequestWithoutUpdatingRouting() throws Exception {
+        int port = freeUdpPort();
+        NodeId serverId = NodeId.random();
+        NodeId senderId = NodeId.random();
+        NodeConfig config = new NodeConfig(NodeConfig.NodeMode.CREATE,
+                "127.0.0.1", port, 4001, "127.0.0.1", 8080, "", 20,
+                2_000, 1, Path.of("target", "test-data"));
+        RoutingTable routing = new RoutingTable(serverId, config.dhtK());
+        try (UdpTransport transport = new UdpTransport(config, serverId, routing);
+             DatagramSocket client = new DatagramSocket()) {
+            transport.start();
+            client.setSoTimeout(1_000);
+            long rpcId = 100;
+            for (KdpMessageType type : List.of(KdpMessageType.PING, KdpMessageType.FIND_NODE,
+                    KdpMessageType.FIND_VALUE, KdpMessageType.STORE)) {
+                KdpFrame request = new KdpFrame(type, rpcId++, senderId, new byte[] {1});
+                sendFrame(client, request, port);
+                byte[] bytes = new byte[1201];
+                DatagramPacket packet = new DatagramPacket(bytes, bytes.length);
+                client.receive(packet);
+                KdpFrame response = KdpFrameCodec.decode(bytes, packet.getLength());
+                assertEquals(KdpMessageType.ERROR, response.type());
+                assertEquals(request.rpcId(), response.rpcId());
+                assertEquals(serverId, response.senderId());
+                assertEquals(1, response.payload().length);
+                assertEquals(KdpStatus.BAD_REQUEST.wireValue(), Byte.toUnsignedInt(response.payload()[0]));
+                assertTrue(routing.contactsSnapshot().isEmpty());
+            }
+            sendFrame(client, new KdpFrame(KdpMessageType.PING, rpcId, senderId, new byte[0]), port);
+            byte[] bytes = new byte[1201];
+            DatagramPacket packet = new DatagramPacket(bytes, bytes.length);
+            client.receive(packet);
+            assertEquals(KdpMessageType.PONG, KdpFrameCodec.decode(bytes, packet.getLength()).type());
+            assertEquals(1, routing.contactsSnapshot().size());
+        }
+    }
+
+    @Test
+    void dropsBadFramingUnknownVersionTypeAndMalformedResponsesWithoutErrorReplies() throws Exception {
+        int port = freeUdpPort();
+        NodeId serverId = NodeId.random();
+        NodeId senderId = NodeId.random();
+        NodeConfig config = new NodeConfig(NodeConfig.NodeMode.CREATE,
+                "127.0.0.1", port, 4001, "127.0.0.1", 8080, "", 20,
+                2_000, 1, Path.of("target", "test-data"));
+        RoutingTable routing = new RoutingTable(serverId, config.dhtK());
+        try (UdpTransport transport = new UdpTransport(config, serverId, routing);
+             DatagramSocket client = new DatagramSocket()) {
+            transport.start();
+            client.setSoTimeout(150);
+            byte[] valid = KdpFrameCodec.encode(
+                    new KdpFrame(KdpMessageType.PING, 77, senderId, new byte[0]));
+            byte[] badMagic = valid.clone();
+            badMagic[0] = 0;
+            byte[] badLength = valid.clone();
+            badLength[45] = 1;
+            byte[] badVersion = valid.clone();
+            badVersion[2] = 2;
+            byte[] badType = valid.clone();
+            badType[3] = 0x70;
+            byte[] badPong = KdpFrameCodec.encode(
+                    new KdpFrame(KdpMessageType.PONG, 77, senderId, new byte[] {1}));
+            byte[] badError = KdpFrameCodec.encode(
+                    new KdpFrame(KdpMessageType.ERROR, 77, senderId, new byte[] {0}));
+            for (byte[] bytes : List.of(badMagic, badLength, badVersion, badType,
+                    new byte[10], new byte[1201], badPong, badError)) {
+                client.send(new DatagramPacket(bytes, bytes.length,
+                        InetAddress.getByName("127.0.0.1"), port));
+                byte[] reply = new byte[1201];
+                assertThrows(SocketTimeoutException.class,
+                        () -> client.receive(new DatagramPacket(reply, reply.length)));
+            }
+            assertTrue(routing.contactsSnapshot().isEmpty());
+            sendFrame(client, new KdpFrame(KdpMessageType.PING, 78, senderId, new byte[0]), port);
+            client.setSoTimeout(1_000);
+            byte[] bytes = new byte[1201];
+            DatagramPacket packet = new DatagramPacket(bytes, bytes.length);
+            client.receive(packet);
+            KdpFrame response = KdpFrameCodec.decode(bytes, packet.getLength());
+            assertEquals(KdpMessageType.PONG, response.type());
+            assertEquals(78, response.rpcId());
+        }
+    }
+
     private int freeUdpPort() throws IOException {
         try (DatagramSocket socket = new DatagramSocket(0)) {
             return socket.getLocalPort();
+        }
+    }
+
+    @Test
+    void transportCannotRestartOrStartAfterClose() throws Exception {
+        int port = freeUdpPort();
+        NodeId id = NodeId.random();
+        NodeConfig config = new NodeConfig(NodeConfig.NodeMode.CREATE,
+                "127.0.0.1", port, 4001, "127.0.0.1", 8080, "", 20,
+                2_000, 1, Path.of("target", "test-data"));
+        try (UdpTransport transport = new UdpTransport(config, id, new RoutingTable(id, 20))) {
+            transport.start();
+            assertThrows(IllegalStateException.class, transport::start);
+            transport.close();
+            assertThrows(IllegalStateException.class, transport::start);
+        }
+        try (UdpTransport transport = new UdpTransport(config, id, new RoutingTable(id, 20))) {
+            transport.close();
+            assertThrows(IllegalStateException.class, transport::start);
         }
     }
 }

@@ -24,13 +24,18 @@ public final class NodeMain {
         try {
             transport.start();
         } catch (SocketException exception) {
+            rpcClient.close();
+            transport.close();
             throw new IllegalStateException(
                     "Could not bind UDP port " + config.udpPort(),
                     exception);
         }
 
         Runtime.getRuntime().addShutdownHook(
-                new Thread(transport::close, "kadshare-shutdown"));
+                new Thread(() -> {
+                    rpcClient.close();
+                    transport.close();
+                }, "kadshare-shutdown"));
 
         System.out.println("KadShare node started: " + nodeId);
         System.out.println("Listening on UDP "
@@ -41,6 +46,7 @@ public final class NodeMain {
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
         } finally {
+            rpcClient.close();
             transport.close();
         }
     }

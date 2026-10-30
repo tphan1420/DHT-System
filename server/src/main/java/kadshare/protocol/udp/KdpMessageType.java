@@ -22,6 +22,13 @@ public enum KdpMessageType {
         return wireValue;
     }
 
+    public boolean isRequest() {
+        return switch (this) {
+            case PING, FIND_NODE, FIND_VALUE, STORE -> true;
+            default -> false;
+        };
+    }
+
     public static KdpMessageType fromWireValue(int v) {
         for (KdpMessageType t : values()) {
             if (t.wireValue == v) {

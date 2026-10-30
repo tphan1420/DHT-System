@@ -9,18 +9,19 @@ import kadshare.model.NodeId;
 public final class StorePayloadCodec {
     public static final int REQUEST_LENGTH = NodeId.LENGTH_BYTES + Short.BYTES + Integer.BYTES;
     public static final int SUCCESS_RESPONSE_LENGTH = 1 + Integer.BYTES;
+    public static final long MAX_TTL_SECONDS = 0xffff_ffffL;
 
     private StorePayloadCodec() {
     }
 
-    public static byte[] encodeRequest(NodeId key, int tcpPort, int requestedTtlSeconds) {
+    public static byte[] encodeRequest(NodeId key, int tcpPort, long requestedTtlSeconds) {
         Objects.requireNonNull(key, "key must not be null");
         validatePort(tcpPort);
         validateTtl(requestedTtlSeconds);
         return ByteBuffer.allocate(REQUEST_LENGTH)
                 .put(key.toBytes())
                 .putShort((short) tcpPort)
-                .putInt(requestedTtlSeconds)
+                .putInt((int) requestedTtlSeconds)
                 .array();
     }
 
@@ -33,17 +34,13 @@ public final class StorePayloadCodec {
         byte[] keyBytes = new byte[NodeId.LENGTH_BYTES];
         buffer.get(keyBytes);
         int tcpPort = Short.toUnsignedInt(buffer.getShort());
-        long ttlAsUnsignedLong = Integer.toUnsignedLong(buffer.getInt());
-        if (ttlAsUnsignedLong > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("STORE TTL is too large");
-        }
-        int requestedTtlSeconds = (int) ttlAsUnsignedLong;
+        long requestedTtlSeconds = Integer.toUnsignedLong(buffer.getInt());
         validatePort(tcpPort);
         validateTtl(requestedTtlSeconds);
         return new StoreRequest(new NodeId(keyBytes), tcpPort, requestedTtlSeconds);
     }
 
-    public static byte[] encodeResponse(KdpStatus status, int grantedTtlSeconds) {
+    public static byte[] encodeResponse(KdpStatus status, long grantedTtlSeconds) {
         Objects.requireNonNull(status, "status must not be null");
         if (status != KdpStatus.OK) {
             if (grantedTtlSeconds != 0) {
@@ -54,7 +51,7 @@ public final class StorePayloadCodec {
         validateTtl(grantedTtlSeconds);
         return ByteBuffer.allocate(SUCCESS_RESPONSE_LENGTH)
                 .put((byte) status.wireValue())
-                .putInt(grantedTtlSeconds)
+                .putInt((int) grantedTtlSeconds)
                 .array();
     }
 
@@ -73,11 +70,8 @@ public final class StorePayloadCodec {
         if (payload.length != SUCCESS_RESPONSE_LENGTH) {
             throw new IllegalArgumentException("successful STORE_RESP must contain granted TTL");
         }
-        long ttlAsUnsignedLong = Integer.toUnsignedLong(ByteBuffer.wrap(payload, 1, Integer.BYTES).getInt());
-        if (ttlAsUnsignedLong > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("granted TTL is too large");
-        }
-        int grantedTtlSeconds = (int) ttlAsUnsignedLong;
+        long grantedTtlSeconds = Integer.toUnsignedLong(
+                ByteBuffer.wrap(payload, 1, Integer.BYTES).getInt());
         validateTtl(grantedTtlSeconds);
         return new StoreResponse(status, grantedTtlSeconds);
     }
@@ -88,13 +82,13 @@ public final class StorePayloadCodec {
         }
     }
 
-    private static void validateTtl(int ttlSeconds) {
-        if (ttlSeconds < 1) {
-            throw new IllegalArgumentException("TTL must be positive");
+    private static void validateTtl(long ttlSeconds) {
+        if (ttlSeconds < 1 || ttlSeconds > MAX_TTL_SECONDS) {
+            throw new IllegalArgumentException("TTL must be between 1 and " + MAX_TTL_SECONDS);
         }
     }
 
-    public record StoreRequest(NodeId key, int tcpPort, int requestedTtlSeconds) {
+    public record StoreRequest(NodeId key, int tcpPort, long requestedTtlSeconds) {
         public StoreRequest {
             Objects.requireNonNull(key, "key must not be null");
             validatePort(tcpPort);
@@ -102,7 +96,7 @@ public final class StorePayloadCodec {
         }
     }
 
-    public record StoreResponse(KdpStatus status, int grantedTtlSeconds) {
+    public record StoreResponse(KdpStatus status, long grantedTtlSeconds) {
         public StoreResponse {
             Objects.requireNonNull(status, "status must not be null");
             if (status == KdpStatus.OK) {
