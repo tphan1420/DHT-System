@@ -6,7 +6,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
 
-/** Metadata bất biến theo Protocol v1; đúng schema chưa chứng minh nội dung đúng. */
 public record Manifest(int version, FileId fileId, long fileSize, int chunkSize,
                        List<String> chunkHashes, String fileName) {
     public static final int VERSION = 1;
@@ -31,7 +30,7 @@ public record Manifest(int version, FileId fileId, long fileSize, int chunkSize,
         if (chunkHashes.size() != expectedCount) {
             throw new IllegalArgumentException("Số hash không khớp số chunk dự kiến");
         }
-        // Sao chép phòng vệ: không giữ danh sách mutable do bên gọi cung cấp.
+
         chunkHashes = List.copyOf(chunkHashes);
         for (String hash : chunkHashes) {
             if (!hash.matches("[0-9a-f]{64}")) {
@@ -51,8 +50,6 @@ public record Manifest(int version, FileId fileId, long fileSize, int chunkSize,
             throw new IllegalArgumentException("Tên file không hợp lệ");
         }
         try {
-            // Encoder mặc định REPORT: không âm thầm thay surrogate lỗi thành '?'.
-            int byteLength = StandardCharsets.UTF_8.newEncoder()
                     .encode(CharBuffer.wrap(name)).remaining();
             if (byteLength > 255) {
                 throw new IllegalArgumentException("Tên file vượt 255 byte UTF-8");
@@ -62,7 +59,6 @@ public record Manifest(int version, FileId fileId, long fileSize, int chunkSize,
         }
     }
 
-    /** Tiện ích nội bộ, không thêm trường chunkCount vào JSON. */
     public int chunkCount() {
         return chunkHashes.size();
     }
@@ -74,7 +70,7 @@ public record Manifest(int version, FileId fileId, long fileSize, int chunkSize,
         return (int) Math.min(CHUNK_SIZE, fileSize - (long) index * CHUNK_SIZE);
     }
 
-    /** So sánh metadata kỹ thuật để xử lý idempotency; tên khác không gây xung đột. */
+
     public boolean sameContentMetadata(Manifest other) {
         return other != null && version == other.version && fileId.equals(other.fileId)
                 && fileSize == other.fileSize && chunkSize == other.chunkSize
