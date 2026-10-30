@@ -9,11 +9,11 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Objects;
 
-/** SHA-256 cục bộ; không định nghĩa fileId của giao thức. */
+
 public final class HashUtils {
     private HashUtils() { }
 
-    /** Trả 64 ký tự hex chữ thường, đọc file theo buffer. */
+  
     public static String sha256(Path file) throws IOException {
         Objects.requireNonNull(file, "file");
         MessageDigest digest;
