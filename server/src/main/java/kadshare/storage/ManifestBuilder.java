@@ -16,11 +16,11 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
 
-/** Tạo chunk và metadata cục bộ bằng một lượt đọc nguồn, không ghi JSON. */
+
 public final class ManifestBuilder {
     private ManifestBuilder() { }
 
-    /** Kết quả chuẩn bị dữ liệu, chưa phải bản được công bố trong ChunkStore. */
+
     public record BuildResult(Manifest manifest, List<Path> chunks) {
         public BuildResult {
             Objects.requireNonNull(manifest, "manifest");
@@ -28,12 +28,7 @@ public final class ManifestBuilder {
         }
     }
 
-    /**
-     * Nguồn phải là file thường ổn định trong suốt lượt đọc. Thư mục chunk mới,
-     * cha đã tồn tại; không ghi đè. Khi lỗi có thể còn dữ liệu chuẩn bị dở,
-     * bên gọi không được phục vụ/announce và phải quản lý cleanup qua ChunkStore.
-     * Tên chunk hiện là tên tạm cục bộ, không chốt layout kho chính thức.
-     */
+   
     public static BuildResult build(Path source, Path directory) throws IOException {
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(directory, "directory");
@@ -45,7 +40,7 @@ public final class ManifestBuilder {
             throw new IllegalArgumentException("File vượt giới hạn 1 GiB");
         }
         String name = source.getFileName().toString();
-        // Tái sử dụng validation tên của model trước khi tạo dữ liệu trên đĩa.
+      
         new Manifest(Manifest.VERSION, new FileId(FileId.EMPTY_SHA256), 0,
                 Manifest.CHUNK_SIZE, List.of(), name);
 
