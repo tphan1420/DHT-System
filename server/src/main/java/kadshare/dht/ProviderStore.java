@@ -39,9 +39,10 @@ public final class ProviderStore {
             throw new IllegalArgumentException("ttl must be positive");
         }
 
-        Instant now = Instant.now();
+        
         lock.lock();
         try {
+            Instant now = Instant.now();
             removeExpired(now);
             Map<NodeId, ProviderRecord> byProvider = records.get(key);
             if (byProvider == null) {
@@ -68,9 +69,10 @@ public final class ProviderStore {
             throw new IllegalArgumentException("limit must not be negative");
         }
 
-        Instant now = Instant.now();
+       
         lock.lock();
         try {
+            Instant now = Instant.now();
             Map<NodeId, ProviderRecord> byProvider = records.get(key);
             if (byProvider == null) {
                 return List.of();
