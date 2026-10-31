@@ -4,6 +4,8 @@ import kadshare.model.FileId;
 import kadshare.model.Manifest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayInputStream;
@@ -16,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -40,7 +43,7 @@ class ChunkStoreTest {
 
     private Path official(Manifest m, int index) {
         return temp.resolve("data/files").resolve(m.fileId().hex()).resolve("chunks")
-                .resolve("%08d.chunk".formatted(index));
+                .resolve(String.format(Locale.ROOT, "%08d.chunk", index));
     }
 
     @ParameterizedTest @ValueSource(ints={1,8191,8192,8193,262144})
@@ -210,4 +213,35 @@ class ChunkStoreTest {
         }
         assertNoTempFiles();
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"en-US", "ar-EG"})
+    @ResourceLock(Resources.LOCALE)
+    void keepsChunkNamesStableWhenFormatLocaleChanges(String languageTag) throws Exception {
+        Locale original = Locale.getDefault(Locale.Category.FORMAT);
+        byte[] bytes = {1, 2, 3};
+        Manifest m = manifest(bytes);
+        Path data = temp.resolve("data");
+        try {
+            Locale.setDefault(Locale.Category.FORMAT, Locale.forLanguageTag(languageTag));
+            ChunkStore store = new ChunkStore(data);
+            assertEquals(ChunkStore.PutResult.STORED,
+                    store.put(m, 0, new ByteArrayInputStream(bytes), bytes.length));
+            Path chunks = data.resolve("files").resolve(m.fileId().hex()).resolve("chunks");
+            assertTrue(Files.exists(chunks.resolve("00000000.chunk")));
+            Locale.setDefault(Locale.Category.FORMAT,
+                    languageTag.equals("en-US") ? Locale.forLanguageTag("ar-EG") : Locale.US);
+            ChunkStore reopened = new ChunkStore(data);
+            assertArrayEquals(bytes, reopened.readVerified(m, 0));
+            assertEquals(ChunkStore.PutResult.ALREADY_PRESENT,
+                    reopened.put(m, 0, new ByteArrayInputStream(bytes), bytes.length));
+            try (var files = Files.list(chunks)) {
+                assertEquals(1, files.count());
+            }
+            assertNoTempFiles();
+        } finally {
+            Locale.setDefault(Locale.Category.FORMAT, original);
+        }
+    }
+
 }

@@ -12,6 +12,7 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -86,7 +87,7 @@ public final class ChunkStore {
 
     private Path chunkPath(Manifest manifest, int index) {
         return filesDirectory.resolve(manifest.fileId().hex()).resolve("chunks")
-                .resolve("%08d.chunk".formatted(index));
+                .resolve(String.format(Locale.ROOT, "%08d.chunk", index));
     }
 
     private boolean publish(Path temporary, Path target) throws IOException {
