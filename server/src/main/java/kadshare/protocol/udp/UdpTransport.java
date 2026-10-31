@@ -1,8 +1,9 @@
 package kadshare.protocol.udp;
 
 import kadshare.config.NodeConfig;
-import kadshare.dht.Contact;
+import kadshare.dht.ProviderStore;
 import kadshare.dht.RoutingTable;
+import kadshare.dht.RpcServer;
 import kadshare.model.NodeId;
 
 import java.io.IOException;
@@ -11,95 +12,98 @@ import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetSocketAddress;
 import java.net.SocketException;
+import java.time.Duration;
 import java.util.Objects;
 
-public final class UdpTransport implements  AutoCloseable{
+/** Owns the UDP socket. Receiving/decoding and sending are separate from RPC handling. */
+public final class UdpTransport implements AutoCloseable {
     private final NodeConfig config;
-    private final NodeId nodeId;
-    private final RoutingTable routingTable;
-    private DatagramSocket socket;
+    private final RpcDispatcher dispatcher;
+    private volatile DatagramSocket socket;
+    private boolean started;
+    private boolean closed;
 
     public UdpTransport(NodeConfig config, NodeId nodeId, RoutingTable routingTable) {
-        this.config = Objects.requireNonNull(config, "config must not be null");
-        this.nodeId = Objects.requireNonNull(nodeId, "nodeId must not be null");
-        this.routingTable = Objects.requireNonNull(routingTable, "routingTable must not be null");
+        this(config, nodeId, routingTable,
+                new ProviderStore(Duration.ofSeconds(config.providerTtlSeconds())));
     }
 
-    public void start() throws SocketException {
-        if (socket != null && !socket.isClosed()) {
-            throw new IllegalStateException("UDP transport is already started");
-        }
+    public UdpTransport(NodeConfig config, NodeId nodeId,
+            RoutingTable routingTable, ProviderStore providerStore) {
+        this.config = Objects.requireNonNull(config);
+        Objects.requireNonNull(nodeId);
+        Objects.requireNonNull(routingTable);
+        Objects.requireNonNull(providerStore);
+        RpcServer handler = new RpcServer(config, nodeId, routingTable, providerStore);
+        dispatcher = new RpcDispatcher(nodeId, this, handler, config.dhtMaxHandlers());
+    }
 
-        socket = new DatagramSocket(
+    public synchronized void start() throws SocketException {
+        if (started || closed) {
+            throw new IllegalStateException("UDP transport cannot be started again");
+        }
+        DatagramSocket listener = new DatagramSocket(
                 new InetSocketAddress(config.bindAddress(), config.udpPort()));
-
-        Thread.ofPlatform()
-                .name("kdp-udp-receiver")
-                .start(this::receiveLoop);
+        socket = listener;
+        started = true;
+        try {
+            Thread.ofVirtual().name("kdp-udp-receiver").start(() -> receiveLoop(listener));
+        } catch (RuntimeException exception) {
+            listener.close();
+            dispatcher.close();
+            closed = true;
+            throw exception;
+        }
     }
 
-    private void receiveLoop() {
-        if (socket == null) {
-            throw new IllegalStateException("UDP transport is not started");
-        }
-
-        while (!socket.isClosed()) {
+    private void receiveLoop(DatagramSocket listener) {
+        while (!listener.isClosed()) {
             byte[] data = new byte[KdpFrameCodec.MAX_DATAGRAM_LENGTH + 1];
             DatagramPacket packet = new DatagramPacket(data, data.length);
-
             try {
-                socket.receive(packet);
+                listener.receive(packet);
             } catch (SocketException exception) {
                 return;
             } catch (IOException exception) {
                 continue;
             }
-
-            if (packet.getLength() > KdpFrameCodec.MAX_DATAGRAM_LENGTH) {
+            if (packet.getLength() > KdpFrameCodec.MAX_DATAGRAM_LENGTH
+                    || !(packet.getAddress() instanceof Inet4Address address)) {
                 continue;
             }
-
             try {
-                KdpFrame frame = KdpFrameCodec.decode(packet.getData(), packet.getLength());
-                handlePing(frame, packet);
+                KdpFrame frame = KdpFrameCodec.decode(data, packet.getLength());
+                dispatcher.dispatch(frame, address, packet.getPort());
             } catch (IllegalArgumentException exception) {
-                // Drop malformed datagrams; the node continues serving later packets.
+                // Malformed frames, unknown types and unsupported versions are dropped.
             }
         }
     }
 
-    private void handlePing(KdpFrame frame, DatagramPacket packet) {
-        if (frame.type() != KdpMessageType.PING
-                || frame.payload().length != 0
-                || frame.senderId().equals(nodeId)) {
-            return;
+    public void send(KdpFrame frame, Inet4Address address, int port) throws IOException {
+        Objects.requireNonNull(frame);
+        Objects.requireNonNull(address);
+        if (port < 1 || port > 65_535) {
+            throw new IllegalArgumentException("port must be between 1 and 65535");
         }
-
-        updateRoutingTable(frame, packet);
-
-        KdpFrame pong = new KdpFrame(KdpMessageType.PONG,frame.rpcId(),nodeId, new byte[0]);
-
-        byte[] data = KdpFrameCodec.encode(pong);
-        DatagramPacket reply = new DatagramPacket(data, data.length, packet.getAddress(), packet.getPort());
-
-        try {
-            socket.send(reply);
-        } catch (IOException exception) {
-            // The requester may have disappeared; keep serving later packets.
+        DatagramSocket currentSocket = socket;
+        if (currentSocket == null || currentSocket.isClosed()) {
+            throw new IllegalStateException("UDP transport is not started");
         }
+        byte[] data = KdpFrameCodec.encode(frame);
+        currentSocket.send(new DatagramPacket(data, data.length, address, port));
     }
 
-    private void updateRoutingTable(KdpFrame frame, DatagramPacket packet) {
-        if (!(packet.getAddress() instanceof Inet4Address sourceAddress)) {
-            return;
-        }
-
-        Contact contact = new Contact(frame.senderId(), sourceAddress, packet.getPort());
-        routingTable.observe(contact);
+    public void setResponseHandler(KdpResponseHandler handler) {
+        dispatcher.setResponseHandler(handler);
     }
 
-    @Override 
-    public void close(){
-        if(socket != null) socket.close();
+    @Override
+    public synchronized void close() {
+        closed = true;
+        if (socket != null) {
+            socket.close();
+        }
+        dispatcher.close();
     }
 }

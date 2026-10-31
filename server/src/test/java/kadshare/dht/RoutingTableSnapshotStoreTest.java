@@ -18,6 +18,7 @@ class RoutingTableSnapshotStoreTest {
     @TempDir
     Path dataDirectory;
 
+    // Verifies saved contacts can be loaded as unverified candidates.
     @Test
     void savesAndLoadsContactsAsCandidates() throws Exception {
         RoutingTable table = new RoutingTable(nodeIdWithByte(0, 0), 4);
@@ -34,6 +35,7 @@ class RoutingTableSnapshotStoreTest {
                 store.snapshotFile());
     }
 
+    // Verifies a missing snapshot produces no candidates.
     @Test
     void returnsEmptyCandidatesWhenSnapshotDoesNotExist() throws Exception {
         RoutingTableSnapshotStore store = new RoutingTableSnapshotStore(dataDirectory);
@@ -41,6 +43,7 @@ class RoutingTableSnapshotStoreTest {
         assertEquals(List.of(), store.loadCandidates());
     }
 
+    // Verifies malformed snapshot data is rejected.
     @Test
     void rejectsMalformedSnapshot() throws Exception {
         RoutingTableSnapshotStore store = new RoutingTableSnapshotStore(dataDirectory);

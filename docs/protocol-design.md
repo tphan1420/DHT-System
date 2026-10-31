@@ -44,6 +44,11 @@ UDP giữ ranh giới datagram nên một datagram chứa đúng một message. 
 - Datagram tối đa 1200 byte; payload tối đa 1154 byte.
 - Response sao lại `rpcId`. Chỉ ghép response khi đúng RPC đang chờ, endpoint, sender và response type.
 - Gói sai magic, thiếu header, quá 1200 byte hoặc length không khớp bị bỏ và log có rate limit.
+- Gói có version không hỗ trợ hoặc type không biết bị bỏ; v1 chưa cam kết header chung giữa các version hay cách phân loại type tương lai. Request v1 có type đã biết nhưng payload sai (kể cả PING có payload) nhận `ERROR BAD_REQUEST` với cùng `rpcId`, không cập nhật routing. Response/ERROR sai payload bị bỏ, không kết thúc pending và không nhận ERROR đáp lại.
+- Pending được đăng ký trước send. Timeout mặc định 2000 ms/lần, tối đa một retry, dùng lại cùng `rpcId`, request và endpoint. Response muộn không làm sống lại RPC đã kết thúc.
+- API RPC là blocking: tầng gọi chạy lookup/tác vụ trên virtual thread, RPC gửi/chờ/retry ngay trên thread gọi và trả kết quả trực tiếp. Mỗi pending chỉ có một future frame nội bộ, không có future kết quả công khai hoặc callback caller. Không gọi RPC blocking trên receiver hoặc trong handler request; không giữ lock/permit khi gửi hoặc chờ mạng. Tầng lookup chịu trách nhiệm giới hạn α=3, không gọi các peer tuần tự nếu cần song song.
+- Receiver dùng một virtual thread nhận/decode rồi giao `RpcDispatcher`; dispatcher chạy virtual thread per task, request đi tới request handler, response đi tới `RpcClient.onResponse`. Hai nhóm có bộ permit riêng, mỗi nhóm tối đa `DHT_MAX_HANDLERS` (mặc định 256); đầy thì bỏ gói, không dùng bounded task queue và không để request chiếm slot response. Handler tạo frame trong bộ nhớ rồi trả permit trước khi gửi response. Dispatcher chỉ dùng cho xử lý ngắn, không chạy lookup hoặc chờ RPC khác trong handler.
+- Hủy tác vụ bằng interrupt thread gọi (ví dụ `Future.cancel(true)` từ `ExecutorService.submit`); RPC ném `InterruptedException` và dọn pending trong `finally`, không retry tiếp. `CompletableFuture.cancel(true)` không bảo đảm interrupt tác vụ. Datagram đang gửi/đã gửi không thể thu hồi. Shutdown đóng RPC client trước UDP transport, từ chối RPC mới và đánh thức lời gọi còn pending bằng `IOException`; response đã được nhận khỏi pending có thể hoàn tất đồng thời với shutdown.
 
 ### 2.2 KTP/1 — TCP
 
@@ -144,7 +149,26 @@ Các enum/state và field chi tiết của từng loại job tuân theo bản đ
 | `0x07` | `STORE` | `key(32), tcpPort(2), ttl(4)` | `STORE_RESP` (`0x08`) | Tự công bố provider record |
 | `0x7F` | `ERROR` | `status(1)` | — | Lỗi request KDP hợp lệ về framing |
 
+`FIND_NODE` có payload `target(32)`. Payload `FIND_NODE_RESP` gồm `status(1)`; khi
+`status = OK`, theo sau là `count(1)` và `Contact × count`. Mỗi `Contact` là
+`nodeId(32) + ip(4) + udpPort(2)`; `count` tối đa `min(k, 30)`. Khi status khác
+`OK`, payload response chỉ chứa status.
+
+`FIND_VALUE` có payload `key(32)`. Payload `FIND_VALUE_RESP` gồm `status(1)`; khi
+`status = OK`, theo sau là `kind(1)`, `count(1)` và entry × count. `kind = 0` là
+`ProviderEntry` (`nodeId(32) + ip(4) + tcpPort(2)`), `kind = 1` là `Contact`.
+Khi có provider còn hạn, response trả kind provider; nếu không có thì trả kind contact,
+kể cả khi count bằng 0. `count` tối đa `min(k, 30)`.
+
 `STORE` lấy IP từ datagram nguồn và chỉ cho sender tự công bố. Provider record có TTL, được republish và chỉ được tạo sau khi node giữ bản đầy đủ đã xác minh.
+
+Chi tiết wire format của `STORE`: request là `key(32) + tcpPort(2) + requestedTtlSeconds(4)`;
+TTL là số nguyên unsigned big-endian và phải lớn hơn 0. Node nhận chỉ tự công bố cho sender:
+provider được tạo từ `senderId`, IP của datagram nguồn và `tcpPort` trong payload. Nó cấp
+`min(requestedTtlSeconds, PROVIDER_TTL_SEC)`, lưu record với đúng TTL đã cấp, rồi trả
+`STORE_RESP`: `status(1) + grantedTtlSeconds(4)` khi `status = OK`; khi lỗi response chỉ có
+`status(1)`. Record mới vượt giới hạn provider/key hoặc key/node trả `STORAGE_FULL`; record cùng
+`(key, senderId)` luôn được phép refresh, nên retry UDP là idempotent.
 
 ### 4.2 KTP/1
 

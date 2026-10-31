@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class KdpFrameCodecTest {
+    // Verifies a PING frame round trips through the wire codec.
     @Test
     void encodesAndDecodesPingFrame() {
         byte[] senderBytes = new byte[NodeId.LENGTH_BYTES];
@@ -33,6 +34,7 @@ class KdpFrameCodecTest {
         assertArrayEquals(sent.payload(), received.payload());
     }
 
+    // Verifies decoding honors datagram length instead of buffer capacity.
     @Test
     void decodesUsingActualDatagramLengthInsteadOfBufferCapacity() {
         KdpFrame frame = new KdpFrame(
@@ -52,6 +54,7 @@ class KdpFrameCodecTest {
         assertArrayEquals(frame.payload(), decoded.payload());
     }
 
+    // Verifies frames with an invalid magic prefix are rejected.
     @Test
     void rejectsInvalidMagic() {
         byte[] wire = KdpFrameCodec.encode(new KdpFrame(
@@ -62,6 +65,7 @@ class KdpFrameCodecTest {
                 () -> KdpFrameCodec.decode(wire, wire.length));
     }
 
+    // Verifies frames whose declared and actual payload lengths differ are rejected.
     @Test
     void rejectsMismatchedPayloadLength() {
         byte[] wire = KdpFrameCodec.encode(new KdpFrame(

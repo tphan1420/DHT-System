@@ -1,6 +1,7 @@
 package kadshare.app;
 
 import kadshare.config.NodeConfig;
+import kadshare.dht.RpcClient;
 import kadshare.dht.RoutingTable;
 import kadshare.model.NodeId;
 import kadshare.protocol.udp.UdpTransport;
@@ -17,17 +18,24 @@ public final class NodeMain {
         NodeId nodeId = NodeId.random();
         RoutingTable routingTable = new RoutingTable(nodeId, config.dhtK());
         UdpTransport transport = new UdpTransport(config, nodeId, routingTable);
+        RpcClient rpcClient = new RpcClient(config, nodeId, transport);
+        transport.setResponseHandler(rpcClient);
 
         try {
             transport.start();
         } catch (SocketException exception) {
+            rpcClient.close();
+            transport.close();
             throw new IllegalStateException(
                     "Could not bind UDP port " + config.udpPort(),
                     exception);
         }
 
         Runtime.getRuntime().addShutdownHook(
-                new Thread(transport::close, "kadshare-shutdown"));
+                new Thread(() -> {
+                    rpcClient.close();
+                    transport.close();
+                }, "kadshare-shutdown"));
 
         System.out.println("KadShare node started: " + nodeId);
         System.out.println("Listening on UDP "
@@ -38,6 +46,7 @@ public final class NodeMain {
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
         } finally {
+            rpcClient.close();
             transport.close();
         }
     }

@@ -60,7 +60,6 @@ tc qdisc del dev eth0 root                           # restore
 
 *(Add notes on bugs found by these tests and how you fixed them.)*
 
-
 ## Local Storage — kết quả thực tế ngày 23/10/2026
 
 Môi trường: Windows, Temurin JDK 21.0.12.1, Maven 3.10.0. Mã và test được Codex tạo, chạy qua Maven; chưa phải phần Hải tự xác nhận trong AI log.
@@ -102,3 +101,34 @@ Chạy Maven offline cùng cache work/m2 như mục Metadata model: `ManifestBui
 Dữ liệu file thật được tạo trong @TempDir: 0, 1, 8191, 8192, 8193, 262143, 262144, 262145, 524288, 600000 byte. Đối chiếu hash toàn nguồn, hash và size từng chunk; merge rồi so toàn bộ byte; nguồn không đổi. Thêm kiểm tra đổi tên vẫn cùng ID, thay nội dung đổi ID, thư mục/đích đã tồn tại không bị ghi đè, nguồn thiếu/không phải file, cha đích thiếu, tham số null.
 
 Các con số trên là dữ liệu kiểm thử, không phải benchmark. Chưa test file thật 1 GiB/vượt giới hạn, nguồn bị sửa đồng thời, đĩa đầy, quota, kill/restart, JSON hoặc mạng trong bước này. Báo cáo thực tế ở server/target/surefire-reports/ (không commit target).
+
+### RPC/UDP regression — 29/10/2026
+
+Lần chạy trước khi chuyển sang API blocking (bằng chứng lịch sử), từ repository root trên Windows với Java 21:
+
+```text
+mvn -f server/pom.xml clean test
+Tests run: 38, Failures: 0, Errors: 0, Skipped: 0
+BUILD SUCCESS
+```
+
+Trong đó `RpcClientTest` có 13 test và `UdpTransportTest` có 9 test. Các regression mới kiểm tra callback bị chặn không chặn receiver/RPC khác; cleanup trước callback; hủy future gốc ngừng retry và bỏ response muộn; hủy future con không hủy RPC gốc; shutdown đánh thức worker và từ chối RPC mới; response/cancel chạy đua 30 lượt; sai ID/sender/endpoint/type và payload malformed không chiếm pending; lỗi remote/send/timeout dọn pending; request payload sai nhận BAD_REQUEST mà không cập nhật routing; gói sai framing/version/type và PONG/ERROR malformed không nhận ERROR đáp lại. Receiver vẫn trả PONG cho request hợp lệ sau các gói lỗi. Đây là test unit/UDP loopback, không phải kết quả benchmark hoặc kiểm thử mạng Docker.
+
+`docker compose config --quiet` trả exit code 0. `docker info --format '{{.ServerVersion}}'` thất bại vì không tìm thấy pipe `dockerDesktopLinuxEngine`; chưa kiểm thử container. Dockerfile server hiện vẫn là template chỉ chạy echo, nên kiểm tra cấu hình Compose không chứng minh node Java khởi động được trong Docker.
+
+### Blocking RPC + dispatcher — 29/10/2026
+
+Sau refactor, chạy thực tế từ repository root:
+
+```text
+mvn -f server/pom.xml clean test
+Tests run: 46, Failures: 0, Errors: 0, Skipped: 0
+BUILD SUCCESS
+```
+
+`RpcClientTest`: 15 test, gọi RPC blocking từ virtual thread do test tạo. Kiểm tra cả bốn lệnh; caller còn chờ trước response; ba caller đồng thời nhận response ngược thứ tự; timeout/retry cùng RPC ID; interrupt dọn pending và ngừng retry; caller đã interrupt không gửi; response/interrupt chạy đua 30 lượt; shutdown báo IOException và từ chối RPC mới; sai nguồn/type/payload bị bỏ; lỗi remote/send dọn pending. Future trong test là Future của tác vụ executor, không phải future do API RPC trả về.
+
+`RpcDispatcherTest`: 4 test với handler giả cố tình chặn để kiểm tra hết slot request vẫn nhận response, hết slot response vẫn xử lý request, handler lỗi trả permit, close interrupt task và bỏ frame sau shutdown. Handler production không chờ mạng/đĩa. `NodeConfigTest`: 1 test đọc mặc định/override và từ chối giới hạn handler không dương. `UdpTransportTest`: 10 test gồm codec integration, malformed datagram/request và lifecycle transport chỉ start một lần. Các test còn lại kiểm tra routing/snapshot/payload codec.
+
+`docker compose config --quiet` chạy lại thành công (exit 0). `docker info --format '{{.ServerVersion}}'` vẫn thất bại vì pipe Docker Engine không tồn tại, nên chưa build/run container. Đây là bằng chứng unit/UDP loopback, chưa phải benchmark hoặc xác nhận deployment.
+
