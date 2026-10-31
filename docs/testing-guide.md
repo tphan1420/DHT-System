@@ -102,3 +102,50 @@ Chạy Maven offline cùng cache work/m2 như mục Metadata model: `ManifestBui
 Dữ liệu file thật được tạo trong @TempDir: 0, 1, 8191, 8192, 8193, 262143, 262144, 262145, 524288, 600000 byte. Đối chiếu hash toàn nguồn, hash và size từng chunk; merge rồi so toàn bộ byte; nguồn không đổi. Thêm kiểm tra đổi tên vẫn cùng ID, thay nội dung đổi ID, thư mục/đích đã tồn tại không bị ghi đè, nguồn thiếu/không phải file, cha đích thiếu, tham số null.
 
 Các con số trên là dữ liệu kiểm thử, không phải benchmark. Chưa test file thật 1 GiB/vượt giới hạn, nguồn bị sửa đồng thời, đĩa đầy, quota, kill/restart, JSON hoặc mạng trong bước này. Báo cáo thực tế ở server/target/surefire-reports/ (không commit target).
+
+
+## Manifest JSON codec — kết quả thực tế 29/10/2026
+
+Lệnh thực tế: Maven test dùng Java 21 và cache riêng work/m2 của phiên Codex; Maven tải Jackson Core 2.21.5 lần đầu. Chạy lại từ gốc repo bằng `mvn -f server/pom.xml test`.
+
+Kết quả: `ManifestJsonCodecTest`: 26 ca, 0 failures/errors/skipped; tổng cả bộ 74 ca, BUILD SUCCESS. Báo cáo thực tế trong `server/target/surefire-reports/`.
+
+Đã kiểm: round-trip đúng 6 fields; reorder/whitespace; file rỗng và metadata 4096 chunk; tên Unicode/quote/emoji; thiếu/thừa/trùng/null; integer bị thay bằng string/float/scientific/bool/object/array và overflow; hash/count/size sai; expected FileId không khớp; JSON dở/sai cú pháp; trailing document, BOM, UTF-8 lỗi, escaped surrogate lỗi; đúng 524288 byte được chấp nhận, 524289 byte bị từ chối cả RAM và file; string/name/depth/hash array quá giới hạn; builder tạo từ file thật -> ghi JSON -> đọc lại, không ghi đè metadata có sẵn, nguồn/cha đích thiếu.
+
+Ca 4096 chunk chỉ dựng metadata, không truyền file thật 1 GiB. Chưa kiểm thử process kill, disk full, atomic update, quota, TCP, DHT hoặc Docker trong bước codec này. Thành công metadata không chứng minh integrity dữ liệu file thật.
+
+
+## Đồng bộ main — 30/10/2026
+
+Đã cập nhật nhánh làm việc tới main d81ec5f (gồm PR Storage #4, PING/PONG #5 và routing table #6); chưa gộp nhánh feature/KDP-RPC riêng. Giữ nguyên mã JSON chưa commit qua stash và backup; README gộp phần mới mà không khôi phục các mục đã được nhóm xóa.
+
+Phát hiện bản main xóa nhầm khai báo `int byteLength = StandardCharsets.UTF_8.newEncoder()` trong Manifest.validateFileName khi dọn comment, gây lỗi compile. Đã khôi phục một dòng này trên máy; chưa commit/push bản sửa.
+
+Lần test đầu sau sửa có 87 ca, 2 errors: snapshot atomic move bị AccessDenied tại thư mục tạm sandbox và UDP PING bị timeout. Sau khi cấp quyền network và đặt java.io.tmpdir vào workspace, chạy lại toàn bộ: **87 tests, 0 failures/errors/skipped, BUILD SUCCESS**. Không sửa DHT/UDP để làm test qua.
+
+Lệnh kiểm tra thực tế từ phiên Codex:
+
+```powershell
+mvn -o '-Dmaven.repo.local=C:\Users\Legion\Documents\Codex\2026-10-23\create-a-scheduled-task-called-weekday\work\m2' '-DargLine=-Djava.io.tmpdir=C:\Users\Legion\Documents\Codex\2026-10-23\create-a-scheduled-task-called-weekday\work\junit-sync-temp' -f server/pom.xml -B test
+```
+
+Những kiểm tra này không bao gồm Docker, lookup/RPC chưa merge hoặc truyền file TCP.
+
+
+## ChunkStore giai đoạn 1 — 30/10/2026
+
+Chạy Maven offline trên Java 21, cùng cache work/m2, quyền UDP localhost và java.io.tmpdir workspace như lần đồng bộ 30/10. Lệnh tương đương ngoài sandbox: `mvn -f server/pom.xml test`.
+
+Kết quả thực tế: ChunkStoreTest 15 ca; cả bộ **102 tests, 0 failures/errors/skipped, BUILD SUCCESS**. Gồm kích thước 1/8191/8192/8193/262144 byte; builder file thật 600000 byte với chunk cuối ngắn; sai declaredLength bị từ chối trước read; EOF sớm, hash sai, IOException giữa stream đều không publish và sạch temp; gửi lại dữ liệu đúng idempotent, dữ liệu sai không phá bản tốt; borrowed input không bị đóng/đọc quá payload; index sai/file rỗng; thiếu/hỏng/quá dài chunk trên đĩa; 16 virtual-thread writer cùng chunk chỉ 1 STORED; writer chờ input không giữ khóa publish và không để lộ tên chính thức dở dang.
+
+Phạm vi concurrency đã chạy là một ChunkStore instance với 16 writer cùng một chunk. Chưa đo tải lớn, nhiều process/store cùng dataDir, filesystem không hỗ trợ atomic move, quota/đĩa đầy, process kill/recovery, cancel/delete lease, toàn file COMMIT, TCP hoặc Docker. Không suy từ test chunk thành chứng minh toàn file đã sẵn sàng announce.
+
+### ManifestStore — kiểm tra ngày 31/10/2026
+
+12 test mới: ghi/đọc đúng vị trí không tạo chunk; mở lại store; gửi lại idempotent và giữ tên/bytes đầu; từ chối size/hash xung đột; tách FileId; metadata file rỗng; thiếu file; JSON hỏng không bị ghi đè; ID không khớp thư mục; 16 writer tương đương chỉ một STORED; hai writer xung đột giữ một bản nguyên vẹn; dùng chung dataDir với ChunkStore. Các test assert temp của store được dọn sau thành công, idempotency, conflict và lỗi bản cũ.
+
+Maven đã được thử nhưng không có BUILD SUCCESS: Windows sandbox/JDK báo AccessDeniedException trong ZipFileSystem.close / WindowsLinkSupport.getRealPath khi đọc JAR. Không coi đó là một lần Maven test pass.
+
+Đã biên dịch sources/tests và chạy trực tiếp JUnit Platform Launcher 1.12.1 + JUnit Jupiter 5.12.1 (cùng phiên bản dependency của pom). Runner và dependency copy cục bộ ngoài repo tại C:\Users\Legion\Documents\Codex\manifest-store-check. Compiler in được cảnh báo AccessDeniedException lúc đóng JAR nhưng tạo đủ class; JUnit đã tìm và thực thi các test. Cấu hình riêng cho lần chạy: -Djunit.jupiter.tempdir.cleanup.mode.default=NEVER và java.io.tmpdir trỏ tới workspace/work/junit-sync-temp, vì JUnit tự dọn thư mục test cũng gặp lỗi toRealPath của sandbox. Không tắt cleanup trong code store hoặc sửa test để bỏ kiểm tra cleanup.
+
+Kết quả thực tế: 114 tests found, 114 started, 114 successful, 0 failed, 0 skipped. Log giữ ngoài repo tại C:\Users\Legion\Documents\Codex\manifest-store-check\test-results.txt. JUnit temp directories được giữ làm artifact lần chạy, không phải rác temp của store. Chưa xác nhận Maven pipeline, Docker, multi-process, fault injection đĩa, quota hoặc crash recovery; cần chạy lại mvn -f server/pom.xml test trong terminal thông thường trước commit/PR.
