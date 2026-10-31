@@ -17,6 +17,7 @@ node_modules/
 *.so
 
 # Java
+target/
 *.class
 *.jar
 *.war
