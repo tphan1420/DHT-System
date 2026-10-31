@@ -14,13 +14,13 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import kadshare.config.NodeConfig;
 import kadshare.model.NodeId;
 import kadshare.protocol.udp.FindNodePayloadCodec;
+import kadshare.protocol.udp.FindValuePayloadCodec;
 import kadshare.protocol.udp.KdpFrame;
 import kadshare.protocol.udp.KdpFrameCodec;
 import kadshare.protocol.udp.KdpMessageType;
@@ -83,23 +83,17 @@ class LookupEngineTest {
     }
 
     @Test
-    void remoteErrorCancelsOtherWorkersWithoutWaitingForTheirTimeout() throws Exception {
-        try (Fixture f = new Fixture(3, 60_000); Peer a = new Peer(1);
-             Peer b = new Peer(2); Peer c = new Peer(4)) {
-            a.replyGate = new CountDownLatch(1);
+    void remoteErrorUsesBackupAndDoesNotRetryFailedReferral() throws Exception {
+        try (Fixture f = new Fixture(3, 1_000); Peer a = new Peer(1);
+             Peer b = new Peer(2); Peer c = new Peer(4); Peer backup = new Peer(8)) {
             a.payload = new byte[] {1};
-            b.payload = null;
-            c.payload = null;
+            b.contacts(List.of(backup.contact));
+            backup.contacts(List.of(a.contact));
             for (Peer peer : List.of(a, b, c)) f.routing.observe(peer.contact);
-            var result = f.callers.submit(() -> f.lookup.findClosest(id(0)));
-            try {
-                for (Peer peer : List.of(a, b, c)) assertTrue(peer.received.await(1, TimeUnit.SECONDS));
-            } finally {
-                a.replyGate.countDown();
-            }
-            ExecutionException failure = assertThrows(ExecutionException.class,
-                    () -> result.get(2, TimeUnit.SECONDS));
-            assertInstanceOf(KdpRemoteException.class, failure.getCause());
+            assertEquals(List.of(b.contact, c.contact, backup.contact), f.lookup.findClosest(id(0)));
+            assertEquals(1, a.requests.get());
+            assertEquals(1, backup.requests.get());
+            assertTrue(f.routing.contactsSnapshot().contains(a.contact));
             assertEquals(0, f.rpc.pendingRpcCount());
         }
     }
@@ -170,12 +164,12 @@ class LookupEngineTest {
     }
 
     @Test
-    void timeoutStopsThisSliceAndCleansRpcWithoutDeletingRoutingContact() throws Exception {
+    void peerTimeoutReturnsEmptyWithoutDeletingRoutingContact() throws Exception {
         try (Fixture f = new Fixture(2, 150); Peer silent = new Peer(128)) {
             silent.payload = null;
             f.routing.observe(silent.contact);
 
-            assertThrows(TimeoutException.class, () -> f.lookup.findClosest(id(0)));
+            assertEquals(List.of(), f.lookup.findClosest(id(0)));
             assertEquals(1, silent.requests.get());
             assertEquals(0, f.rpc.pendingRpcCount());
             assertEquals(List.of(silent.contact), f.routing.contactsSnapshot());
@@ -183,12 +177,12 @@ class LookupEngineTest {
     }
 
     @Test
-    void malformedResponseIsDroppedAndLookupTimesOutWithoutPendingLeak() throws Exception {
+    void malformedResponseIsDroppedAndPeerFailureDoesNotLeakPending() throws Exception {
         try (Fixture f = new Fixture(2, 150); Peer malformed = new Peer(128)) {
             malformed.payload = new byte[] {0, 1};
             f.routing.observe(malformed.contact);
 
-            assertThrows(TimeoutException.class, () -> f.lookup.findClosest(id(0)));
+            assertEquals(List.of(), f.lookup.findClosest(id(0)));
             assertEquals(0, f.rpc.pendingRpcCount());
             assertEquals(List.of(malformed.contact), f.routing.contactsSnapshot());
         }
@@ -213,6 +207,148 @@ class LookupEngineTest {
         }
     }
 
+    @Test
+    void findValueFollowsContactsAndObservesOnlyRespondingPeers() throws Exception {
+        try (Fixture f = new Fixture(1, 1_000); Peer seed = new Peer(128); Peer holder = new Peer(1)) {
+            ProviderEntry provider = new ProviderEntry(id(42), f.address, 4001);
+            seed.valuePayload = FindValuePayloadCodec.encodeContacts(List.of(holder.contact));
+            holder.valuePayload = FindValuePayloadCodec.encodeProviders(List.of(provider));
+            f.routing.observe(seed.contact);
+
+            List<ProviderEntry> result = f.lookup.findProviders(id(0));
+            assertEquals(List.of(provider), result);
+            assertEquals(id(0), holder.lastTarget.get());
+            assertEquals(1, seed.requests.get());
+            assertEquals(1, holder.requests.get());
+            assertEquals(List.of(holder.contact, seed.contact), f.routing.closestTo(id(0), 20));
+            assertThrows(UnsupportedOperationException.class, () -> result.add(provider));
+            assertEquals(0, f.rpc.pendingRpcCount());
+        }
+    }
+
+    @Test
+    void findValueStopsNewRequestsButDrainsAndDeduplicatesInFlightProviders() throws Exception {
+        try (Fixture f = new Fixture(4, 2_000); Peer a = new Peer(1); Peer b = new Peer(2);
+             Peer c = new Peer(4); Peer unqueried = new Peer(8)) {
+            ProviderEntry shared = new ProviderEntry(id(42), f.address, 4001);
+            ProviderEntry other = new ProviderEntry(id(43), f.address, 4002);
+            CountDownLatch release = new CountDownLatch(1);
+            for (Peer peer : List.of(a, b, c)) {
+                peer.replyGate = release;
+                peer.valuePayload = FindValuePayloadCodec.encodeProviders(
+                        peer == b ? List.of(shared, other) : List.of(shared));
+            }
+            for (Peer peer : List.of(a, b, c, unqueried)) f.routing.observe(peer.contact);
+            var result = f.callers.submit(() -> f.lookup.findProviders(id(0)));
+            try {
+                for (Peer peer : List.of(a, b, c)) assertTrue(peer.received.await(1, TimeUnit.SECONDS));
+                assertEquals(3, f.rpc.pendingRpcCount());
+                assertEquals(0, unqueried.requests.get());
+            } finally {
+                release.countDown();
+            }
+            assertEquals(java.util.Set.of(shared, other), java.util.Set.copyOf(result.get(2, TimeUnit.SECONDS)));
+            assertEquals(2, result.get().size());
+            assertEquals(0, unqueried.requests.get());
+            assertEquals(0, f.rpc.pendingRpcCount());
+        }
+    }
+
+    @Test
+    void findValueMalformedPeerUsesBackupWithoutObservingBadReferral() throws Exception {
+        try (Fixture f = new Fixture(1, 150, 1, 5_000); Peer seed = new Peer(128);
+             Peer malformed = new Peer(1); Peer backup = new Peer(2)) {
+            ProviderEntry provider = new ProviderEntry(id(42), f.address, 4001);
+            seed.valuePayload = FindValuePayloadCodec.encodeContacts(List.of(malformed.contact, backup.contact));
+            malformed.valuePayload = new byte[] {0, 0, 1}; // One provider declared, entry missing.
+            backup.valuePayload = FindValuePayloadCodec.encodeProviders(List.of(provider));
+            f.routing.observe(seed.contact);
+
+            assertEquals(List.of(provider), f.lookup.findProviders(id(0)));
+            assertEquals(1, malformed.requests.get());
+            assertEquals(1, backup.requests.get());
+            assertFalse(f.routing.contactsSnapshot().contains(malformed.contact));
+            assertTrue(f.routing.contactsSnapshot().contains(backup.contact));
+            assertEquals(0, f.rpc.pendingRpcCount());
+        }
+    }
+
+    @Test
+    void findValueWithoutProvidersTerminatesEvenWithReferralCycle() throws Exception {
+        try (Fixture f = new Fixture(2, 1_000); Peer a = new Peer(128); Peer b = new Peer(1)) {
+            a.valuePayload = FindValuePayloadCodec.encodeContacts(List.of(b.contact));
+            b.valuePayload = FindValuePayloadCodec.encodeContacts(List.of(a.contact, b.contact));
+            f.routing.observe(a.contact);
+            assertEquals(List.of(), f.lookup.findProviders(id(0)));
+            assertEquals(1, a.requests.get());
+            assertEquals(1, b.requests.get());
+            assertEquals(0, f.rpc.pendingRpcCount());
+        }
+        try (Fixture f = new Fixture(2, 1_000)) {
+            assertEquals(List.of(), f.lookup.findProviders(id(0)));
+            assertThrows(NullPointerException.class, () -> f.lookup.findProviders(null));
+        }
+    }
+
+    @Test
+    void nodeDeadlineCancelsLongRpcAndReturnsOnlyConfirmedPartialContacts() throws Exception {
+        try (Fixture f = new Fixture(1, 60_000, 1, 1_000);
+             Peer seed = new Peer(128); Peer silent = new Peer(1)) {
+            seed.contacts(List.of(silent.contact));
+            silent.payload = null;
+            f.routing.observe(seed.contact);
+            var result = f.callers.submit(() -> f.lookup.findClosest(id(0)));
+            assertTrue(silent.received.await(2, TimeUnit.SECONDS));
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> result.get(3, TimeUnit.SECONDS));
+            LookupTimeoutException timeout = assertInstanceOf(LookupTimeoutException.class, failure.getCause());
+            assertEquals(List.of(seed.contact), timeout.partialContacts());
+            assertEquals(List.of(), timeout.partialProviders());
+            assertFalse(f.routing.contactsSnapshot().contains(silent.contact));
+            assertEquals(0, f.rpc.pendingRpcCount());
+        }
+    }
+
+    @Test
+    void valueDeadlinePreservesProvidersAndCancelsRemainingRpc() throws Exception {
+        try (Fixture f = new Fixture(3, 60_000, 2, 1_000); Peer a = new Peer(1);
+             Peer silent = new Peer(2); Peer unqueried = new Peer(4)) {
+            ProviderEntry provider = new ProviderEntry(id(42), f.address, 4001);
+            a.valuePayload = FindValuePayloadCodec.encodeProviders(List.of(provider));
+            silent.valuePayload = null;
+            for (Peer peer : List.of(a, silent, unqueried)) f.routing.observe(peer.contact);
+            var result = f.callers.submit(() -> f.lookup.findProviders(id(0)));
+            assertTrue(silent.received.await(2, TimeUnit.SECONDS));
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> result.get(3, TimeUnit.SECONDS));
+            LookupTimeoutException timeout = assertInstanceOf(LookupTimeoutException.class, failure.getCause());
+            assertEquals(List.of(provider), timeout.partialProviders());
+            assertEquals(List.of(a.contact), timeout.partialContacts());
+            assertThrows(UnsupportedOperationException.class, () -> timeout.partialProviders().clear());
+            assertEquals(0, unqueried.requests.get());
+            assertEquals(0, f.rpc.pendingRpcCount());
+        }
+    }
+
+    @Test
+    void interruptingFindValueCancelsPendingRpc() throws Exception {
+        try (Fixture f = new Fixture(1, 60_000); Peer silent = new Peer(1)) {
+            silent.valuePayload = null;
+            f.routing.observe(silent.contact);
+            AtomicReference<Thread> coordinator = new AtomicReference<>();
+            var result = f.callers.submit(() -> {
+                coordinator.set(Thread.currentThread());
+                return f.lookup.findProviders(id(0));
+            });
+            assertTrue(silent.received.await(1, TimeUnit.SECONDS));
+            coordinator.get().interrupt();
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> result.get(2, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertEquals(0, f.rpc.pendingRpcCount());
+        }
+    }
+
     private static NodeId id(int value) {
         byte[] bytes = new byte[NodeId.LENGTH_BYTES];
         bytes[bytes.length - 1] = (byte) value;
@@ -230,12 +366,17 @@ class LookupEngineTest {
         private final ExecutorService callers = Executors.newVirtualThreadPerTaskExecutor();
 
         private Fixture(int k, int timeoutMs) throws Exception {
+            this(k, timeoutMs, 3, 30_000);
+        }
+
+        private Fixture(int k, int timeoutMs, int alpha, int budgetMs) throws Exception {
             address = (Inet4Address) InetAddress.getByName("127.0.0.1");
             try (DatagramSocket reservation = new DatagramSocket(new InetSocketAddress(address, 0))) {
                 port = reservation.getLocalPort();
             }
             NodeConfig config = new NodeConfig(NodeConfig.NodeMode.CREATE, "127.0.0.1", port,
-                    4001, "127.0.0.1", 8080, "", k, timeoutMs, 0, Path.of("target", "test-data"));
+                    4001, "127.0.0.1", 8080, "", k, 86_400, timeoutMs, 0,
+                    256, alpha, budgetMs, Path.of("target", "test-data"));
             routing = new RoutingTable(localId, k);
             transport = new UdpTransport(config, localId, routing);
             rpc = new RpcClient(config, localId, transport);
@@ -268,6 +409,7 @@ class LookupEngineTest {
         private final AtomicReference<Throwable> failure = new AtomicReference<>();
         private final CountDownLatch received = new CountDownLatch(1);
         private volatile byte[] payload = FindNodePayloadCodec.encodeResponse(List.of());
+        private volatile byte[] valuePayload = FindValuePayloadCodec.encodeContacts(List.of());
         private volatile CountDownLatch replyGate = new CountDownLatch(0);
 
         private Peer(int value) throws Exception {
@@ -288,16 +430,18 @@ class LookupEngineTest {
                     DatagramPacket packet = new DatagramPacket(bytes, bytes.length);
                     socket.receive(packet);
                     KdpFrame request = KdpFrameCodec.decode(bytes, packet.getLength());
-                    if (request.type() != KdpMessageType.FIND_NODE) {
-                        throw new IllegalArgumentException("expected FIND_NODE");
+                    boolean findValue = request.type() == KdpMessageType.FIND_VALUE;
+                    if (!findValue && request.type() != KdpMessageType.FIND_NODE) {
+                        throw new IllegalArgumentException("expected lookup request");
                     }
                     lastTarget.set(FindNodePayloadCodec.decodeRequest(request.payload()));
                     requests.incrementAndGet();
                     received.countDown();
-                    byte[] body = payload;
+                    byte[] body = findValue ? valuePayload : payload;
                     if (body != null) {
                         replyGate.await();
-                        KdpFrame response = new KdpFrame(KdpMessageType.FIND_NODE_RESP,
+                        KdpFrame response = new KdpFrame(findValue ? KdpMessageType.FIND_VALUE_RESP
+                                : KdpMessageType.FIND_NODE_RESP,
                                 request.rpcId(), contact.nodeId(), body);
                         byte[] out = KdpFrameCodec.encode(response);
                         socket.send(new DatagramPacket(out, out.length, packet.getAddress(), packet.getPort()));

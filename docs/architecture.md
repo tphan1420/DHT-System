@@ -69,6 +69,8 @@ KDP/UDP là RPC stateless: datagram sai bị bỏ; response chỉ ghép khi đú
 
 API RPC blocking trả trực tiếp kết quả; tầng gọi tạo virtual thread và giới hạn lookup α=3. Pending chỉ giữ một future frame nội bộ để dispatcher đánh thức thread gọi. Hủy bằng interrupt, cleanup trong `finally`; shutdown đóng RPC client trước socket UDP và báo `IOException` cho pending. Khóa lifecycle chỉ bảo vệ đăng ký/đóng client, không bao quanh network I/O. Dispatcher có hai nhóm permit độc lập request/response, mỗi nhóm `DHT_MAX_HANDLERS` (mặc định 256), đầy thì bỏ gói; không có bounded task queue. Request handler chỉ tạo response trong bộ nhớ; permit được trả trước khi gửi response, không gọi RPC blocking trong handler. UDP transport chỉ start một lần, close đóng socket và ngừng dispatcher; gói/task chưa xử lý bị bỏ khi shutdown.
 
+Lookup node/provider giới hạn α=3 RPC song song mỗi lượt, tiếp tục qua peer lỗi và có deadline mặc định 30 giây. Khi tìm thấy provider, ngừng gửi RPC mới và thu các phản hồi đang chờ, gộp provider theo Node ID. Chỉ cập nhật routing với peer trực tiếp trả lời hợp lệ. Khi hết hạn hoặc bị hủy, dừng các task và dọn pending RPC; timeout có thể kèm kết quả tạm.
+
 KTP/TCP là một request/response cho mỗi connection. Handler đọc đủ header rồi body theo length prefix, kiểm tra length trước cấp phát, trả mã lỗi nếu frame hợp lệ nhưng payload sai, và đóng socket sau response. EOF/reset, timeout hoặc frame dở đều giải phóng permit và socket trong `finally`.
 
 ```mermaid
