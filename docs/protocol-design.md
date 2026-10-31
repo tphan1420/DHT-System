@@ -46,9 +46,8 @@ UDP giữ ranh giới datagram nên một datagram chứa đúng một message. 
 - Gói sai magic, thiếu header, quá 1200 byte hoặc length không khớp bị bỏ và log có rate limit.
 - Gói có version không hỗ trợ hoặc type không biết bị bỏ; v1 chưa cam kết header chung giữa các version hay cách phân loại type tương lai. Request v1 có type đã biết nhưng payload sai (kể cả PING có payload) nhận `ERROR BAD_REQUEST` với cùng `rpcId`, không cập nhật routing. Response/ERROR sai payload bị bỏ, không kết thúc pending và không nhận ERROR đáp lại.
 - Pending được đăng ký trước send. Timeout mặc định 2000 ms/lần, tối đa một retry, dùng lại cùng `rpcId`, request và endpoint. Response muộn không làm sống lại RPC đã kết thúc.
-- API RPC là blocking: tầng gọi chạy lookup/tác vụ trên virtual thread, RPC gửi/chờ/retry ngay trên thread gọi và trả kết quả trực tiếp. Mỗi pending chỉ có một future frame nội bộ, không có future kết quả công khai hoặc callback caller. Không gọi RPC blocking trên receiver hoặc trong handler request; không giữ lock/permit khi gửi hoặc chờ mạng. Tầng lookup chịu trách nhiệm giới hạn α=3, không gọi các peer tuần tự nếu cần song song.
-- Receiver dùng một virtual thread nhận/decode rồi giao `RpcDispatcher`; dispatcher chạy virtual thread per task, request đi tới request handler, response đi tới `RpcClient.onResponse`. Hai nhóm có bộ permit riêng, mỗi nhóm tối đa `DHT_MAX_HANDLERS` (mặc định 256); đầy thì bỏ gói, không dùng bounded task queue và không để request chiếm slot response. Handler tạo frame trong bộ nhớ rồi trả permit trước khi gửi response. Dispatcher chỉ dùng cho xử lý ngắn, không chạy lookup hoặc chờ RPC khác trong handler.
-- Hủy tác vụ bằng interrupt thread gọi (ví dụ `Future.cancel(true)` từ `ExecutorService.submit`); RPC ném `InterruptedException` và dọn pending trong `finally`, không retry tiếp. `CompletableFuture.cancel(true)` không bảo đảm interrupt tác vụ. Datagram đang gửi/đã gửi không thể thu hồi. Shutdown đóng RPC client trước UDP transport, từ chối RPC mới và đánh thức lời gọi còn pending bằng `IOException`; response đã được nhận khỏi pending có thể hoàn tất đồng thời với shutdown.
+- Lookup gửi tối đa `α=3` RPC đồng thời, gộp contact theo Node ID và loại chính mình. Giới hạn thời gian ở §7.
+- Khi hết tài nguyên xử lý UDP, node bỏ gói để giữ khả năng phục vụ; bên gửi xử lý mất gói bằng timeout/retry.
 
 ### 2.2 KTP/1 — TCP
 
@@ -243,9 +242,9 @@ Lỗi xảy ra sau khi HTTP đã trả `202` được ghi trong `JobView`; serve
 
 ### 6.1 Join và lookup DHT
 
-Khám phá bootstrap dùng API blocking `discover(IPv4, udpPort)`: gửi PING rỗng đến endpoint khi chưa biết Node ID. Chỉ PONG rỗng khớp RPC ID, IP/port nguồn và có sender khác chính mình mới tạo `Contact(senderId, IP, port)`; ERROR hợp lệ từ endpoint đó kết thúc RPC bằng lỗi remote. Các RPC có Contact sẵn vẫn bắt buộc khớp senderId. Dùng cùng timeout/retry/interrupt/cleanup của RPC thông thường, không thay wire format hoặc dùng Node ID giả.
+Node mới gửi PING đến bootstrap để biết Node ID và xác nhận endpoint, sau đó FIND_NODE với target là Node ID của mình để mở rộng danh sách peer.
 
-Caller thêm contact vừa khám phá vào routing rồi gọi FIND_NODE với target là Node ID của mình. Contact trong FIND_NODE_RESP chỉ là ứng viên, không tự đưa vào routing như peer đã xác nhận. Lát cắt khám phá + một FIND_NODE chưa phải join hoàn chỉnh; quản lý mode/state và iterative lookup là bước sau. Endpoint check không xác thực mật mã danh tính peer.
+Contact được giới thiệu trong FIND_NODE_RESP chỉ là ứng viên; cần phản hồi RPC trực tiếp trước khi xem là peer đã xác nhận.
 
 ```mermaid
 sequenceDiagram

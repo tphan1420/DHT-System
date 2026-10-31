@@ -73,7 +73,7 @@ public final class RoutingTable {
         return List.copyOf(contacts.subList(0, resultSize));
     }
     
-    private static int compareXorDistance(NodeId left, NodeId right, NodeId target)
+    static int compareXorDistance(NodeId left, NodeId right, NodeId target)
     {
 
         byte[] leftBytes = left.toBytes();
