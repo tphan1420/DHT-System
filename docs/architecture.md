@@ -6,18 +6,20 @@
 
 ## 1. Concurrency Model
 
-**Mô hình đã chọn:** một platform thread nhận UDP, một platform thread `accept()` TCP, và virtual thread Java 21 cho các kết nối TCP, HTTP và tác vụ I/O ngắn. Các tác vụ dài (upload, download, replication) chạy qua `JobRegistry`; `Semaphore` giới hạn rõ từng tài nguyên.
+**Mô hình đã chọn:** một virtual thread nhận UDP; `RpcDispatcher` giao virtual thread cho từng task request/response; một platform thread `accept()` TCP; virtual thread Java 21 cho các kết nối TCP, HTTP và tác vụ I/O ngắn. Các tác vụ dài (upload, download, replication) chạy qua `JobRegistry`; `Semaphore` giới hạn rõ từng tài nguyên.
 
-Mô hình này giữ code blocking đơn giản để dễ kiểm tra framing/cleanup, nhưng vẫn phục vụ nhiều peer. Virtual thread không thay thế giới hạn tài nguyên: `Semaphore` giới hạn inbound TCP mặc định 64, xử lý UDP 256, phục vụ chunk 8, download 4 chunk/file và 8 chunk/node. Hết slot phục vụ request hợp lệ thì trả `BUSY`; hết slot ngay lúc accept thì đóng socket. Bounded task queue chưa thuộc phạm vi M2, nhưng có thể thêm sau `JobRegistry` mà không đổi giao thức.
+Mô hình này giữ code blocking đơn giản để dễ kiểm tra framing/cleanup, nhưng vẫn phục vụ nhiều peer. Virtual thread không thay thế giới hạn tài nguyên: `Semaphore` giới hạn inbound TCP mặc định 64, xử lý UDP 256 cho mỗi nhóm request/response độc lập, phục vụ chunk 8, download 4 chunk/file và 8 chunk/node. UDP hết slot thì bỏ gói. TCP hết slot phục vụ request hợp lệ thì trả `BUSY`; hết slot ngay lúc accept thì đóng socket. Bounded task queue chưa thuộc phạm vi M2, nhưng có thể thêm sau `JobRegistry` mà không đổi giao thức.
 
 ```mermaid
 flowchart LR
-    U[UDP receiver] --> D[DHT/RPC handlers]
+    U[UDP receiver: receive/decode] --> D[RpcDispatcher: virtual thread per task]
+    D --> C[RpcClient: response matching]
+    D --> Q[RpcServer: create response]
     T[TCP acceptor] --> H[Virtual-thread TCP handler]
     W[Web browser] -->|HTTP| A[Virtual-thread API handler]
     A --> J[JobRegistry / scheduler]
     J --> X[Download / replication tasks]
-    D --> R[Routing table / provider store]
+    Q --> R[Routing table / provider store]
     H --> S[Local storage]
     X --> S
 ```
@@ -29,7 +31,8 @@ Không giữ lock, permit hoặc transaction trong lúc chờ socket, retry back
 | Component | Responsibility | Owner |
 |-----------|----------------|-------|
 | `NodeRuntime`, `Config` | Khởi động/dừng node, nạp và kiểm tra cấu hình | Cả hai |
-| `UdpTransport`, `RpcClient`, `RoutingTable`, `LookupEngine`, `ProviderStore` | KDP/UDP, RPC timeout/retry, Kademlia routing và provider TTL | Thành |
+| `UdpTransport`, `RpcDispatcher` | Package `protocol.udp`: nhận/gửi datagram, codec và điều phối request/response | Thành |
+| `RpcClient`, `RpcServer`, `RoutingTable`, `LookupEngine`, `ProviderStore` | Package `dht`: outbound blocking RPC, inbound DHT request, routing và provider TTL | Thành |
 | `TcpServer`, `ChunkClient` | KTP/TCP, framing, `GET`/`PUT`/`COMMIT`, giới hạn inbound | Hải |
 | `ChunkStore`, `ManifestStore` | Staging, quota, ghi an toàn, recovery, xác minh hash | Hải |
 | `Downloader`, `DownloadScheduler`, `Replicator` | Chọn provider, retry, hủy/resume và tạo replica | Hải phối hợp Thành |
@@ -52,7 +55,7 @@ flowchart TD
 |--------------|-------------|------------|
 | Kademlia K-buckets | UDP handlers, lookup, maintenance | `ReentrantLock` riêng mỗi bucket; snapshot trước I/O |
 | Provider records và capacity | UDP handlers, TTL cleanup, republish | Khóa ngắn khi kiểm tra giới hạn/cập nhật; expiration theo TTL |
-| Pending UDP RPC | receiver, RPC caller, timeout task | Concurrent map; hoàn tất và xóa entry nguyên tử |
+| Pending UDP RPC | dispatcher response task, RPC caller, shutdown | Concurrent map; kiểm tra trước khi xóa entry có điều kiện; `finally` cleanup |
 | Manifest/chunk và staging | TCP handlers, upload/download, recovery | File tạm riêng; khóa ngắn theo file khi chốt ghi; hash trước khi công bố |
 | Storage quota | mọi luồng ghi | Reserve/release nguyên tử, tính cả staging/temp |
 | Download jobs | API, scheduler, worker, cancel/resume | Chuyển state đồng bộ; generation ID và cờ hủy |
@@ -63,6 +66,8 @@ Lock lồng nhau được tránh; nếu bắt buộc thì dùng một thứ tự
 ## 4. Connection Lifecycle
 
 KDP/UDP là RPC stateless: datagram sai bị bỏ; response chỉ ghép khi đúng `rpcId`, endpoint, sender và type. Timeout sau 2 giây, retry tối đa một lần; lỗi một RPC không xóa peer ngay.
+
+API RPC blocking trả trực tiếp kết quả; tầng gọi tạo virtual thread và giới hạn lookup α=3. Pending chỉ giữ một future frame nội bộ để dispatcher đánh thức thread gọi. Hủy bằng interrupt, cleanup trong `finally`; shutdown đóng RPC client trước socket UDP và báo `IOException` cho pending. Khóa lifecycle chỉ bảo vệ đăng ký/đóng client, không bao quanh network I/O. Dispatcher có hai nhóm permit độc lập request/response, mỗi nhóm `DHT_MAX_HANDLERS` (mặc định 256), đầy thì bỏ gói; không có bounded task queue. Request handler chỉ tạo response trong bộ nhớ; permit được trả trước khi gửi response, không gọi RPC blocking trong handler. UDP transport chỉ start một lần, close đóng socket và ngừng dispatcher; gói/task chưa xử lý bị bỏ khi shutdown.
 
 KTP/TCP là một request/response cho mỗi connection. Handler đọc đủ header rồi body theo length prefix, kiểm tra length trước cấp phát, trả mã lỗi nếu frame hợp lệ nhưng payload sai, và đóng socket sau response. EOF/reset, timeout hoặc frame dở đều giải phóng permit và socket trong `finally`.
 

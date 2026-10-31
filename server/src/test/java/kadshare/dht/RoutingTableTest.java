@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import kadshare.model.NodeId;
 
 class RoutingTableTest {
+    // Verifies XOR-distance boundary values map to the correct buckets.
     @Test
     void usesLowestAndHighestXorBitsForBucketBoundaries() {
         RoutingTable table = new RoutingTable(nodeIdWithByte(0, 0), 2);
@@ -22,6 +23,7 @@ class RoutingTableTest {
                 () -> table.bucketIndex(nodeIdWithByte(0, 0)));
     }
 
+    // Verifies known peers refresh LRU order and full buckets reject new peers.
     @Test
     void refreshesKnownContactAndPreservesLruWhenBucketIsFull() throws Exception {
         RoutingTable table = new RoutingTable(nodeIdWithByte(0, 0), 2);
@@ -38,6 +40,7 @@ class RoutingTableTest {
         assertEquals(List.of(second, refreshedFirst), table.bucketSnapshot(2));
     }
 
+    // Verifies closest contacts are ordered by unsigned XOR distance.
     @Test
     void sortsClosestContactsByUnsignedXorDistance() throws Exception {
         RoutingTable table = new RoutingTable(nodeIdWithByte(0, 0), 4);
@@ -50,6 +53,7 @@ class RoutingTableTest {
                 table.closestTo(nodeIdWithByte(0, 0), 2));
     }
 
+    // Verifies invalid routing-table arguments are rejected.
     @Test
     void rejectsInvalidConstructorAndQueryArguments() {
         NodeId localId = nodeIdWithByte(0, 0);
