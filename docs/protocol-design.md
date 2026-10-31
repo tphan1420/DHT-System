@@ -42,7 +42,7 @@ UDP giữ ranh giới datagram nên một datagram chứa đúng một message. 
 
 - `magic = 0x4B 0x44` (`KD`), `version = 1`.
 - Datagram tối đa 1200 byte; payload tối đa 1154 byte.
-- Response sao lại `rpcId`. Chỉ ghép response khi đúng RPC đang chờ, endpoint, sender và response type.
+- Response sao lại `rpcId`. Chỉ ghép response khi đúng RPC đang chờ, endpoint, sender nếu đã biết và response type. Bỏ message có sender bằng chính node nhận.
 - Gói sai magic, thiếu header, quá 1200 byte hoặc length không khớp bị bỏ và log có rate limit.
 - Gói có version không hỗ trợ hoặc type không biết bị bỏ; v1 chưa cam kết header chung giữa các version hay cách phân loại type tương lai. Request v1 có type đã biết nhưng payload sai (kể cả PING có payload) nhận `ERROR BAD_REQUEST` với cùng `rpcId`, không cập nhật routing. Response/ERROR sai payload bị bỏ, không kết thúc pending và không nhận ERROR đáp lại.
 - Pending được đăng ký trước send. Timeout mặc định 2000 ms/lần, tối đa một retry, dùng lại cùng `rpcId`, request và endpoint. Response muộn không làm sống lại RPC đã kết thúc.
@@ -242,6 +242,10 @@ Lỗi xảy ra sau khi HTTP đã trả `202` được ghi trong `JobView`; serve
 ## 6. Sequence Diagrams
 
 ### 6.1 Join và lookup DHT
+
+Khám phá bootstrap dùng API blocking `discover(IPv4, udpPort)`: gửi PING rỗng đến endpoint khi chưa biết Node ID. Chỉ PONG rỗng khớp RPC ID, IP/port nguồn và có sender khác chính mình mới tạo `Contact(senderId, IP, port)`; ERROR hợp lệ từ endpoint đó kết thúc RPC bằng lỗi remote. Các RPC có Contact sẵn vẫn bắt buộc khớp senderId. Dùng cùng timeout/retry/interrupt/cleanup của RPC thông thường, không thay wire format hoặc dùng Node ID giả.
+
+Caller thêm contact vừa khám phá vào routing rồi gọi FIND_NODE với target là Node ID của mình. Contact trong FIND_NODE_RESP chỉ là ứng viên, không tự đưa vào routing như peer đã xác nhận. Lát cắt khám phá + một FIND_NODE chưa phải join hoàn chỉnh; quản lý mode/state và iterative lookup là bước sau. Endpoint check không xác thực mật mã danh tính peer.
 
 ```mermaid
 sequenceDiagram

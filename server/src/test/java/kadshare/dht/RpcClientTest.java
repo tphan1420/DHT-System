@@ -17,6 +17,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import kadshare.config.NodeConfig;
 import kadshare.model.NodeId;
@@ -33,6 +34,140 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RpcClientTest {
+    @Test
+    void discoverReturnsNodeIdFromPongWithoutKnowingItBeforehand() throws Exception {
+        try (Fixture f = new Fixture(1_000, 0)) {
+            Future<Contact> result = f.workers.submit(() ->
+                    f.client.discover(f.peer.address(), f.peer.udpPort()));
+            KdpFrame request = f.receive();
+            assertEquals(KdpMessageType.PING, request.type());
+            assertEquals(0, request.payload().length);
+            assertFalse(result.isDone());
+            f.pong(request);
+            assertEquals(f.peer, result.get(1, TimeUnit.SECONDS));
+            assertEquals(0, f.client.pendingRpcCount());
+        }
+    }
+
+    @Test
+    void discoverRejectsWrongSourceIdTypeAndPayloadBeforeValidPong() throws Exception {
+        try (Fixture f = new Fixture(1_000, 0)) {
+            Future<Contact> result = f.workers.submit(() ->
+                    f.client.discover(f.peer.address(), f.peer.udpPort()));
+            KdpFrame request = f.receive();
+            KdpFrame pong = new KdpFrame(KdpMessageType.PONG, request.rpcId(), f.peer.nodeId(), new byte[0]);
+            f.client.onResponse(pong, f.peer.address(), f.peer.udpPort() == 1 ? 2 : 1);
+            f.client.onResponse(pong, (Inet4Address) InetAddress.getByName("127.0.0.2"), f.peer.udpPort());
+            f.client.onResponse(new KdpFrame(KdpMessageType.PONG, request.rpcId() + 1,
+                    f.peer.nodeId(), new byte[0]), f.peer.address(), f.peer.udpPort());
+            f.client.onResponse(new KdpFrame(KdpMessageType.PONG, request.rpcId(),
+                    request.senderId(), new byte[0]), f.peer.address(), f.peer.udpPort());
+            f.client.onResponse(new KdpFrame(KdpMessageType.STORE_RESP, request.rpcId(),
+                    f.peer.nodeId(), StorePayloadCodec.encodeResponse(KdpStatus.OK, 60)),
+                    f.peer.address(), f.peer.udpPort());
+            f.client.onResponse(new KdpFrame(KdpMessageType.PONG, request.rpcId(),
+                    f.peer.nodeId(), new byte[] {1}), f.peer.address(), f.peer.udpPort());
+            f.client.onResponse(new KdpFrame(KdpMessageType.ERROR, request.rpcId(),
+                    f.peer.nodeId(), new byte[] {0}), f.peer.address(), f.peer.udpPort());
+            assertEquals(1, f.client.pendingRpcCount());
+            assertFalse(result.isDone());
+            f.pong(request);
+            assertEquals(f.peer, result.get(1, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void discoverRetriesSamePingThenTimesOutAndDropsLatePong() throws Exception {
+        try (Fixture f = new Fixture(100, 1)) {
+            Future<Contact> result = f.workers.submit(() ->
+                    f.client.discover(f.peer.address(), f.peer.udpPort()));
+            KdpFrame first = f.receive();
+            KdpFrame retry = f.receive();
+            assertEquals(first.rpcId(), retry.rpcId());
+            assertEquals(first.senderId(), retry.senderId());
+            assertEquals(KdpMessageType.PING, retry.type());
+            assertArrayEquals(first.payload(), retry.payload());
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> result.get(1, TimeUnit.SECONDS));
+            assertInstanceOf(TimeoutException.class, failure.getCause());
+            assertEquals(0, f.client.pendingRpcCount());
+            f.client.onResponse(new KdpFrame(KdpMessageType.PONG, first.rpcId(),
+                    f.peer.nodeId(), new byte[0]), f.peer.address(), f.peer.udpPort());
+            assertEquals(0, f.client.pendingRpcCount());
+            f.peerSocket.setSoTimeout(150);
+            assertThrows(SocketTimeoutException.class, f::receive);
+        }
+    }
+
+    @Test
+    void interruptedDiscoverCleansPendingAndStopsRetries() throws Exception {
+        try (Fixture f = new Fixture(150, 1)) {
+            AtomicReference<Thread> caller = new AtomicReference<>();
+            Future<Contact> result = f.workers.submit(() -> {
+                caller.set(Thread.currentThread());
+                return f.client.discover(f.peer.address(), f.peer.udpPort());
+            });
+            f.receive();
+            caller.get().interrupt();
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> result.get(1, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertEquals(0, f.client.pendingRpcCount());
+            f.peerSocket.setSoTimeout(400);
+            assertThrows(SocketTimeoutException.class, f::receive);
+        }
+    }
+
+    @Test
+    void closeWakesDiscoverAndRejectsNewDiscovery() throws Exception {
+        try (Fixture f = new Fixture(60_000, 1)) {
+            Future<Contact> result = f.workers.submit(() ->
+                    f.client.discover(f.peer.address(), f.peer.udpPort()));
+            f.receive();
+            f.client.close();
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> result.get(1, TimeUnit.SECONDS));
+            assertInstanceOf(IOException.class, failure.getCause());
+            assertEquals(0, f.client.pendingRpcCount());
+            assertThrows(IllegalStateException.class,
+                    () -> f.client.discover(f.peer.address(), f.peer.udpPort()));
+        }
+    }
+
+    @Test
+    void discoverReportsValidRemoteErrorWithoutCreatingContact() throws Exception {
+        try (Fixture f = new Fixture(1_000, 0)) {
+            Future<Contact> result = f.workers.submit(() ->
+                    f.client.discover(f.peer.address(), f.peer.udpPort()));
+            KdpFrame request = f.receive();
+            f.send(new KdpFrame(KdpMessageType.ERROR, request.rpcId(), f.peer.nodeId(), new byte[] {1}));
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> result.get(1, TimeUnit.SECONDS));
+            assertInstanceOf(KdpRemoteException.class, failure.getCause());
+            assertEquals(0, f.client.pendingRpcCount());
+        }
+    }
+
+    @Test
+    void discoverValidatesEndpointAndAlreadyInterruptedCallerBeforeRegistering() throws Exception {
+        try (Fixture f = new Fixture(1_000, 0)) {
+            assertThrows(NullPointerException.class, () -> f.client.discover(null, f.peer.udpPort()));
+            for (int port : new int[] {-1, 0, 65_536}) {
+                assertThrows(IllegalArgumentException.class, () -> f.client.discover(f.peer.address(), port));
+            }
+            Future<Void> result = f.workers.submit(() -> {
+                Thread.currentThread().interrupt();
+                assertThrows(InterruptedException.class,
+                        () -> f.client.discover(f.peer.address(), f.peer.udpPort()));
+                return null;
+            });
+            result.get(1, TimeUnit.SECONDS);
+            assertEquals(0, f.client.pendingRpcCount());
+            f.peerSocket.setSoTimeout(150);
+            assertThrows(SocketTimeoutException.class, f::receive);
+        }
+    }
+
     @Test
     void pingBlocksCallingWorkerUntilMatchingPongArrives() throws Exception {
         try (Fixture f = new Fixture(1_000, 0)) {

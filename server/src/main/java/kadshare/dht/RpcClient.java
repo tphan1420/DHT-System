@@ -44,6 +44,14 @@ public final class RpcClient implements KdpResponseHandler, AutoCloseable {
         request(peer, KdpMessageType.PING, KdpMessageType.PONG, new byte[0]);
     }
 
+    /** Discovers an endpoint's node ID; the caller decides when to add it to routing. */
+    public Contact discover(Inet4Address address, int port)
+            throws IOException, TimeoutException, InterruptedException {
+        KdpFrame response = request(address, port, null,
+                KdpMessageType.PING, KdpMessageType.PONG, new byte[0]);
+        return new Contact(response.senderId(), address, port);
+    }
+
     public List<Contact> findNode(Contact peer, NodeId target)
             throws IOException, TimeoutException, InterruptedException {
         KdpFrame frame = request(peer, KdpMessageType.FIND_NODE, KdpMessageType.FIND_NODE_RESP,
@@ -74,14 +82,21 @@ public final class RpcClient implements KdpResponseHandler, AutoCloseable {
     private KdpFrame request(Contact peer, KdpMessageType type,
             KdpMessageType expectedType, byte[] payload)
             throws IOException, TimeoutException, InterruptedException {
+        Objects.requireNonNull(peer, "peer must not be null");
+        return request(peer.address(), peer.udpPort(), peer.nodeId(), type, expectedType, payload);
+    }
+
+    private KdpFrame request(Inet4Address address, int port, NodeId expectedSenderId,
+            KdpMessageType type, KdpMessageType expectedType, byte[] payload)
+            throws IOException, TimeoutException, InterruptedException {
         checkInterrupted();
-        PendingRpc request = register(peer, type, expectedType, payload);
+        PendingRpc request = register(address, port, expectedSenderId, type, expectedType, payload);
         try {
             for (long attempt = 0; attempt <= rpcMaxRetries; attempt++) {
                 checkInterrupted();
                 // A response or shutdown may already have removed this pending entry.
                 if (pending.get(request.frame().rpcId()) == request && !request.response().isDone()) {
-                    transport.send(request.frame(), peer.address(), peer.udpPort());
+                    transport.send(request.frame(), request.address(), request.port());
                 }
                 try {
                     KdpFrame response = request.response().get(rpcTimeoutMs, TimeUnit.MILLISECONDS);
@@ -108,10 +123,13 @@ public final class RpcClient implements KdpResponseHandler, AutoCloseable {
         }
     }
 
-    private PendingRpc register(Contact peer, KdpMessageType type,
-            KdpMessageType expectedType, byte[] payload) {
-        Objects.requireNonNull(peer, "peer must not be null");
-        if (peer.nodeId().equals(localNodeId)) {
+    private PendingRpc register(Inet4Address address, int port, NodeId expectedSenderId,
+            KdpMessageType type, KdpMessageType expectedType, byte[] payload) {
+        Objects.requireNonNull(address, "address must not be null");
+        if (port < 1 || port > 65_535) {
+            throw new IllegalArgumentException("port must be between 1 and 65535");
+        }
+        if (localNodeId.equals(expectedSenderId)) {
             throw new IllegalArgumentException("cannot send RPC to the local node");
         }
         synchronized (lifecycleLock) {
@@ -121,7 +139,8 @@ public final class RpcClient implements KdpResponseHandler, AutoCloseable {
             while (true) {
                 long rpcId = ThreadLocalRandom.current().nextLong();
                 KdpFrame frame = new KdpFrame(type, rpcId, localNodeId, payload);
-                PendingRpc request = new PendingRpc(peer, expectedType, frame, new CompletableFuture<>());
+                PendingRpc request = new PendingRpc(address, port, expectedSenderId,
+                        expectedType, frame, new CompletableFuture<>());
                 if (pending.putIfAbsent(rpcId, request) == null) {
                     return request;
                 }
@@ -135,10 +154,11 @@ public final class RpcClient implements KdpResponseHandler, AutoCloseable {
         if (request == null) {
             return;
         }
-        Contact peer = request.peer();
         if ((frame.type() != request.expectedType() && frame.type() != KdpMessageType.ERROR)
-                || !frame.senderId().equals(peer.nodeId())
-                || !sourceAddress.equals(peer.address()) || sourcePort != peer.udpPort()) {
+                || frame.senderId().equals(localNodeId)
+                || (request.expectedSenderId() != null
+                    && !frame.senderId().equals(request.expectedSenderId()))
+                || !sourceAddress.equals(request.address()) || sourcePort != request.port()) {
             return;
         }
         try {
@@ -210,6 +230,7 @@ public final class RpcClient implements KdpResponseHandler, AutoCloseable {
         return pending.size();
     }
 
-    private record PendingRpc(Contact peer, KdpMessageType expectedType,
+    // expectedSenderId is null only for endpoint discovery; no fake Node ID is used.
+    private record PendingRpc(Inet4Address address, int port, NodeId expectedSenderId, KdpMessageType expectedType,
             KdpFrame frame, CompletableFuture<KdpFrame> response) {}
 }
