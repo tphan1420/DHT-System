@@ -11,3 +11,17 @@ The node application should:
 
 ## Docker Usage
 The same Docker image runs `bootstrap`, `node1` and `node2`; only environment variables and volumes differ.
+
+## Storage cục bộ — 23/10/2026
+
+
+
+```java
+var result = ManifestBuilder.build(Path.of("report.pdf"), Path.of("prepared-chunks"));
+Manifest metadata = result.manifest();
+List<Path> orderedChunks = result.chunks();
+```
+
+
+
+Khi lỗi, builder báo exception và có thể để lại dữ liệu chuẩn bị dở; không tự xóa thư mục của người dùng hoặc công bố provider. Chưa có quota, atomic publish, recovery, ghi JSON, lưu manifest.json, COMMIT_FILE hay TCP. Các chức năng này thuộc bước tiếp theo. File thật 1 GiB/over-limit và sửa nguồn đồng thời chưa được chạy test trong bước này.
