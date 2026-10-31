@@ -50,6 +50,7 @@ public record Manifest(int version, FileId fileId, long fileSize, int chunkSize,
             throw new IllegalArgumentException("Tên file không hợp lệ");
         }
         try {
+            int byteLength = StandardCharsets.UTF_8.newEncoder()
                     .encode(CharBuffer.wrap(name)).remaining();
             if (byteLength > 255) {
                 throw new IllegalArgumentException("Tên file vượt 255 byte UTF-8");
