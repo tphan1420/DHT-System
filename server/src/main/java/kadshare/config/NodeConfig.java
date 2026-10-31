@@ -17,6 +17,7 @@ public record NodeConfig(
         int rpcTimeoutMs,
         int rpcMaxRetries,
         int dhtMaxHandlers,
+        int dhtAlpha,
         Path dataDirectory
 ) {
     public enum NodeMode {
@@ -49,11 +50,23 @@ public record NodeConfig(
         if (dhtMaxHandlers < 1) {
             throw new IllegalArgumentException("DHT_MAX_HANDLERS must be positive");
         }
+        if (dhtAlpha < 1) {
+            throw new IllegalArgumentException("DHT_ALPHA must be positive");
+        }
 
         if (mode == NodeMode.JOIN && (bootstrap == null || bootstrap.isBlank())) {
             throw new IllegalArgumentException(
                     "NODE_BOOTSTRAP is required when NODE_MODE=join");
         }
+    }
+
+    public NodeConfig(
+            NodeMode mode, String bindAddress, int udpPort, int tcpPort,
+            String httpBindAddress, int httpPort, String bootstrap, int dhtK,
+            int providerTtlSeconds, int rpcTimeoutMs, int rpcMaxRetries, int dhtMaxHandlers,
+            Path dataDirectory) {
+        this(mode, bindAddress, udpPort, tcpPort, httpBindAddress, httpPort, bootstrap,
+                dhtK, providerTtlSeconds, rpcTimeoutMs, rpcMaxRetries, dhtMaxHandlers, 3, dataDirectory);
     }
 
     public NodeConfig(
@@ -93,6 +106,7 @@ public record NodeConfig(
                 positiveInt(env, "RPC_TIMEOUT_MS", 2_000),
                 nonNegativeInt(env, "RPC_MAX_RETRIES", 1),
                 positiveInt(env, "DHT_MAX_HANDLERS", 256),
+                positiveInt(env, "DHT_ALPHA", 3),
                 Path.of(value(env, "NODE_DATA_DIR", "./data"))
         );
     }
