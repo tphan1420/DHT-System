@@ -22,12 +22,14 @@ public final class NodeMain {
         UdpTransport transport = new UdpTransport(config, nodeId, routingTable);
         RpcClient rpcClient = new RpcClient(config, nodeId, transport);
         transport.setResponseHandler(rpcClient);
+        routingTable.enableProbing(rpcClient);
         LookupEngine lookup = new LookupEngine(config, nodeId, routingTable, rpcClient);
         DhtNode dhtNode = new DhtNode(config, nodeId, routingTable, rpcClient, lookup);
 
         try {
             transport.start();
         } catch (SocketException exception) {
+            routingTable.close();
             rpcClient.close();
             transport.close();
             throw new IllegalStateException(
@@ -38,6 +40,7 @@ public final class NodeMain {
         Runtime.getRuntime().addShutdownHook(
                 new Thread(() -> {
                     dhtNode.close();
+                    routingTable.close();
                     rpcClient.close();
                     transport.close();
                 }, "kadshare-shutdown"));
@@ -53,6 +56,7 @@ public final class NodeMain {
             Thread.currentThread().interrupt();
         } finally {
             dhtNode.close();
+            routingTable.close();
             rpcClient.close();
             transport.close();
         }

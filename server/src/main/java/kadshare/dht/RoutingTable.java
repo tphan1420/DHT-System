@@ -3,13 +3,22 @@ package kadshare.dht;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import kadshare.model.NodeId;
 
-public final class RoutingTable {
+public final class RoutingTable implements AutoCloseable {
     public static final int BUCKET_COUNT = 256;
 
     private final NodeId localNodeId;
     private final KBucket[] buckets;
+    private volatile RpcClient rpcClient;
+    private final ExecutorService probes = Executors.newVirtualThreadPerTaskExecutor();
+    private final AtomicIntegerArray probing = new AtomicIntegerArray(BUCKET_COUNT);
 
     public RoutingTable(NodeId localNodeId, int k) {
         this.localNodeId = Objects.requireNonNull(
@@ -49,7 +58,19 @@ public final class RoutingTable {
         Objects.requireNonNull(contact, "contact must not be null");
 
         int index = bucketIndex(contact.nodeId());
-        return buckets[index].observe(contact);
+        KBucket.Update result = buckets[index].observe(contact);
+        if (result == KBucket.Update.FULL && rpcClient != null) {
+            pingOldest(index, contact);
+        }
+        return result;
+    }
+
+    /** Wire after RpcClient creation, before accepting traffic. */
+    public synchronized void enableProbing(RpcClient rpcClient) {
+        if (this.rpcClient != null || probes.isShutdown()) {
+            throw new IllegalStateException("Routing probes can only be enabled once");
+        }
+        this.rpcClient = Objects.requireNonNull(rpcClient);
     }
     
     public List<Contact> closestTo(NodeId target, int limit) {
@@ -115,22 +136,56 @@ public final class RoutingTable {
         return List.copyOf(contacts);
     }
 
-    public Contact oldestContactFor(NodeId candidateId) {
-        int index = bucketIndex(candidateId);
-        return buckets[index].oldestContact();
+    private void pingOldest(int index, Contact newcomer) {
+        // One outstanding probe per bucket, without blocking UDP handlers or queueing newcomers.
+        if (probes.isShutdown() || !probing.compareAndSet(index, 0, 1)) {
+            return;
+        }
+        try {
+            probes.execute(() -> {
+                try {
+                    checkOldest(buckets[index], newcomer);
+                } finally {
+                    probing.set(index, 0);
+                }
+            });
+        } catch (RejectedExecutionException exception) {
+            probing.set(index, 0);
+        }
     }
 
-    public boolean replaceOldestIfUnchanged(
-            Contact expectedOldest,
-            Contact replacement) {
-
-        int replacementBucket = bucketIndex(replacement.nodeId());
-
-        if (bucketIndex(expectedOldest.nodeId()) != replacementBucket) {
-            return false;
+    private void checkOldest(KBucket bucket, Contact newcomer) {
+        Contact old = bucket.probeCandidate();
+        if (old == null || probes.isShutdown()) {
+            return;
         }
+        try {
+            rpcClient.ping(old);
+            if (!probes.isShutdown()) {
+                bucket.finishProbe(old, newcomer, true);
+            }
+        } catch (TimeoutException exception) {
+            if (!probes.isShutdown()) {
+                bucket.finishProbe(old, newcomer, false);
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | KdpRemoteException | IllegalStateException exception) {
+            // Local errors, remote ERROR and shutdown do not prove a peer is dead.
+        }
+    }
 
-        return buckets[replacementBucket].replaceOldestIfUnchanged(
-                expectedOldest, replacement);
+    @Override
+    public void close() {
+        probes.shutdownNow();
+        probes.close();
+    }
+
+    int activeProbeCount() {
+        int count = 0;
+        for (int index = 0; index < BUCKET_COUNT; index++) {
+            count += probing.get(index);
+        }
+        return count;
     }
 }

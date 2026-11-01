@@ -46,21 +46,10 @@ public final class KBucket {
                 return Update.REFRESHED;
             }
             if (contacts.size() == capacity) {
-                //
                 return Update.FULL;
             }
             contacts.put(contact.nodeId(), contact);
             return Update.INSERTED;
-        } finally {
-            lock.unlock();
-        }
-    }
-
-    /** Returns the least recently confirmed contact, or {@code null} if empty. */
-    public Contact oldestContact() {
-        lock.lock();
-        try {
-            return contacts.isEmpty() ? null : contacts.entrySet().iterator().next().getValue();
         } finally {
             lock.unlock();
         }
@@ -85,33 +74,43 @@ public final class KBucket {
         }
     }
 
-    public boolean replaceOldestIfUnchanged(Contact expectedOldest,Contact replacement) 
-    {
-        Objects.requireNonNull(expectedOldest, "expectedOldest must not be null");
-        Objects.requireNonNull(replacement, "replacement must not be null");
 
+    /** Returns the oldest contact of a full bucket; network I/O happens after unlocking. */
+    Contact probeCandidate() {
         lock.lock();
         try {
-            if (contacts.size() != capacity) {
+            return contacts.size() == capacity
+                    ? contacts.entrySet().iterator().next().getValue() : null;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Only the probed node's position matters; other contacts may have been updated. */
+    boolean finishProbe(Contact expectedOldest, Contact newcomer, boolean alive) {
+        lock.lock();
+        try {
+            if (contacts.isEmpty()) {
                 return false;
             }
-
-            Contact currentOldest =
-                    contacts.entrySet().iterator().next().getValue();
-
-            if (!currentOldest.equals(expectedOldest)) {
+            Contact oldest = contacts.entrySet().iterator().next().getValue();
+            if (!oldest.nodeId().equals(expectedOldest.nodeId())) {
                 return false;
             }
-
-            if (contacts.containsKey(replacement.nodeId())) {
-                return false;
+            if (alive) {
+                contacts.remove(oldest.nodeId());
+                contacts.put(oldest.nodeId(), oldest);
+            } else {
+                if (contacts.containsKey(newcomer.nodeId())) {
+                    return false;
+                }
+                contacts.remove(oldest.nodeId());
+                contacts.put(newcomer.nodeId(), newcomer);
             }
-
-            contacts.remove(expectedOldest.nodeId());
-            contacts.put(replacement.nodeId(), replacement);
             return true;
         } finally {
             lock.unlock();
         }
     }
+
 }
