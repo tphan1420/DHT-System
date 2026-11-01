@@ -244,6 +244,8 @@ Lỗi xảy ra sau khi HTTP đã trả `202` được ghi trong `JobView`; serve
 
 Node mới gửi PING đến bootstrap để biết Node ID và xác nhận endpoint, sau đó FIND_NODE với target là Node ID của mình để mở rộng danh sách peer.
 
+Mode `create` tạo mạng mới; mode `join` thử danh sách bootstrap và chỉ báo `JOINED` sau lookup có phản hồi thành công. Nếu thất bại, giữ `DISCONNECTED` và retry sau 2/4/8/16/30 giây, không tự chuyển sang create.
+
 Contact được giới thiệu trong FIND_NODE_RESP chỉ là ứng viên; cần phản hồi RPC trực tiếp trước khi xem là peer đã xác nhận.
 
 ```mermaid
