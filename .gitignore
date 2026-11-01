@@ -17,6 +17,7 @@ node_modules/
 *.so
 
 # Java
+node-id.hex
 target/
 *.class
 *.jar
@@ -39,5 +40,5 @@ docker-compose.override.yml
 
 target/
 
-architecture-full.md 
-protocol-design-full.md 
+architecture-full.md
+protocol-design-full.md

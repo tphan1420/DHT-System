@@ -9,6 +9,7 @@ import kadshare.model.NodeId;
 import kadshare.protocol.udp.UdpTransport;
 
 import java.net.SocketException;
+import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 
 public final class NodeMain {
@@ -17,7 +18,12 @@ public final class NodeMain {
 
     public static void main(String[] args) {
         NodeConfig config = NodeConfig.fromEnvironment();
-        NodeId nodeId = NodeId.random();
+        NodeId nodeId;
+        try {
+            nodeId = NodeIdStore.loadOrCreate(config.dataDirectory());
+        } catch (IOException exception) {
+            throw new IllegalStateException("Could not load or persist node ID", exception);
+        }
         RoutingTable routingTable = new RoutingTable(nodeId, config.dhtK());
         UdpTransport transport = new UdpTransport(config, nodeId, routingTable);
         RpcClient rpcClient = new RpcClient(config, nodeId, transport);
