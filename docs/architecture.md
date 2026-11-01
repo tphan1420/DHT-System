@@ -84,7 +84,9 @@ stateDiagram-v2
     Closed --> [*]
 ```
 
-Với node: `STARTING → JOINING → JOINED` hoặc `DISCONNECTED` (join retry 2–30 giây). Khi dừng: `STOPPING`, ngừng nhận job/lịch nền, đóng kết nối, chờ tối đa grace period, lưu snapshot routing rồi đóng listener/executor. Sau SIGKILL, startup phải quét và xác minh lại dữ liệu trên đĩa.
+`DhtNode` điều phối sau khi UDP đã lắng nghe: mode `create` chuyển `STARTING → JOINED`; mode `join` chuyển `JOINING`, thử danh sách bootstrap `host:port` phân tách bằng dấu phẩy, PING khám phá ID rồi lookup Node ID của mình. Chỉ `JOINED` khi lookup có peer trả lời thành công. Hết danh sách mà chưa thành công thì `DISCONNECTED`, retry sau 2/4/8/16/30 giây trên virtual thread riêng; không tự đổi sang create. Khi dừng, chuyển `STOPPING`, interrupt và chờ worker join dọn RPC trước khi đóng RPC client/UDP. Trạng thái JOINED phản ánh join thành công, chưa có giám sát mất kết nối sau join hoặc HTTP API trạng thái.
+
+Các phần lifecycle tiếp theo: ngừng job/lịch nền, lưu snapshot routing khi shutdown; sau SIGKILL, startup phải quét và xác minh lại dữ liệu trên đĩa.
 
 ## 5. Deployment
 

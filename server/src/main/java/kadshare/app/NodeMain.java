@@ -1,6 +1,8 @@
 package kadshare.app;
 
 import kadshare.config.NodeConfig;
+import kadshare.dht.DhtNode;
+import kadshare.dht.LookupEngine;
 import kadshare.dht.RpcClient;
 import kadshare.dht.RoutingTable;
 import kadshare.model.NodeId;
@@ -20,6 +22,8 @@ public final class NodeMain {
         UdpTransport transport = new UdpTransport(config, nodeId, routingTable);
         RpcClient rpcClient = new RpcClient(config, nodeId, transport);
         transport.setResponseHandler(rpcClient);
+        LookupEngine lookup = new LookupEngine(config, nodeId, routingTable, rpcClient);
+        DhtNode dhtNode = new DhtNode(config, nodeId, routingTable, rpcClient, lookup);
 
         try {
             transport.start();
@@ -33,6 +37,7 @@ public final class NodeMain {
 
         Runtime.getRuntime().addShutdownHook(
                 new Thread(() -> {
+                    dhtNode.close();
                     rpcClient.close();
                     transport.close();
                 }, "kadshare-shutdown"));
@@ -42,10 +47,12 @@ public final class NodeMain {
                 + config.bindAddress() + ":" + config.udpPort());
 
         try {
+            dhtNode.start();
             new CountDownLatch(1).await();
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
         } finally {
+            dhtNode.close();
             rpcClient.close();
             transport.close();
         }
