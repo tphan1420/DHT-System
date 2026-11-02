@@ -53,7 +53,7 @@ class DownloaderFailoverTest {
         manifests = new ManifestStore(temporary);
         chunks = new ChunkStore(temporary);
         commits = new FileCommitService(manifests, chunks, new FileStateStore(temporary));
-        downloader = new Downloader(manifests, chunks, commits, new ChunkClient());
+        downloader = new Downloader(manifests, chunks, commits, new ChunkClient(), new DownloadScheduler(1, 8));
     }
 
     private byte[] content(int length) {

@@ -8,9 +8,12 @@ import kadshare.storage.FileCommitService;
 import kadshare.storage.ManifestStore;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.InetSocketAddress;
 import java.nio.file.NoSuchFileException;
 import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.concurrent.Callable;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -22,15 +25,22 @@ public final class Downloader {
     private final ChunkStore chunks;
     private final FileCommitService commits;
     private final ChunkClient client;
+    private final DownloadScheduler scheduler;
     private final Object activeLock = new Object();
     private final Set<FileId> activeFiles = new HashSet<>();
 
     public Downloader(ManifestStore manifests, ChunkStore chunks,
                       FileCommitService commits, ChunkClient client) {
+        this(manifests, chunks, commits, client, new DownloadScheduler());
+    }
+
+    public Downloader(ManifestStore manifests, ChunkStore chunks, FileCommitService commits,
+                      ChunkClient client, DownloadScheduler scheduler) {
         this.manifests = Objects.requireNonNull(manifests, "manifests");
         this.chunks = Objects.requireNonNull(chunks, "chunks");
         this.commits = Objects.requireNonNull(commits, "commits");
         this.client = Objects.requireNonNull(client, "client");
+        this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
     }
 
     public Manifest download(InetSocketAddress peer, FileId fileId) throws IOException {
@@ -41,7 +51,7 @@ public final class Downloader {
         Objects.requireNonNull(peers, "peers");
         Objects.requireNonNull(fileId, "fileId");
         List<InetSocketAddress> sources = List.copyOf(new LinkedHashSet<>(peers));
-        Set<InetSocketAddress> failed = new HashSet<>();
+        Sources selection = new Sources(sources);
         synchronized (activeLock) {
             if (!activeFiles.add(fileId)) {
                 throw new DownloadInProgressException(fileId);
@@ -56,19 +66,26 @@ public final class Downloader {
             if (sources.isEmpty()) {
                 throw new IllegalArgumentException("At least one peer is required");
             }
-            Manifest remote = fetchManifest(sources, failed, fileId);
+            Manifest remote = fetchManifest(selection, fileId);
             if (manifests.put(remote) == ManifestStore.PutResult.CONFLICT) {
                 throw new MetadataConflictException(fileId);
             }
             Manifest accepted = manifests.get(fileId);
-            int nextSource = 0;
+            List<Callable<Void>> tasks = new ArrayList<>();
+            selection.reset();
             for (int index = 0; index < accepted.chunkCount(); index++) {
                 try {
                     chunks.readVerified(accepted, index);
                 } catch (NoSuchFileException exception) {
-                    nextSource = fetchChunk(sources, failed, nextSource, accepted, index);
+                    int chunkIndex = index;
+                    tasks.add(() -> {
+                        fetchChunk(selection, accepted, chunkIndex);
+                        return null;
+                    });
                 }
             }
+            scheduler.run(tasks);
+            requireNotInterrupted();
             return commits.commit(fileId);
         } finally {
             synchronized (activeLock) {
@@ -77,19 +94,21 @@ public final class Downloader {
         }
     }
 
-    private Manifest fetchManifest(List<InetSocketAddress> peers, Set<InetSocketAddress> failed,
-                                   FileId fileId) throws IOException {
+    private Manifest fetchManifest(Sources sources, FileId fileId) throws IOException {
         IOException lastFailure = null;
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-            int selected = selectSource(peers, failed, 0);
-            if (selected < 0) {
+            requireNotInterrupted();
+            InetSocketAddress peer = sources.next();
+            if (peer == null) {
                 break;
             }
-            InetSocketAddress peer = peers.get(selected);
             try {
                 return client.getManifest(peer, fileId);
             } catch (IOException exception) {
-                failed.add(peer);
+                if (Thread.currentThread().isInterrupted()) {
+                    throw exception;
+                }
+                sources.fail(peer);
                 if (lastFailure != null) {
                     exception.addSuppressed(lastFailure);
                 }
@@ -102,24 +121,24 @@ public final class Downloader {
         throw new IOException("No peer is available for the manifest");
     }
 
-    private int fetchChunk(List<InetSocketAddress> peers, Set<InetSocketAddress> failed,
-                           int start, Manifest manifest, int index) throws IOException {
+    private void fetchChunk(Sources sources, Manifest manifest, int index) throws IOException {
         IOException lastFailure = null;
-        int next = start;
         for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-            int selected = selectSource(peers, failed, next);
-            if (selected < 0) {
+            requireNotInterrupted();
+            InetSocketAddress peer = sources.next();
+            if (peer == null) {
                 break;
             }
-            InetSocketAddress peer = peers.get(selected);
-            next = (selected + 1) % peers.size();
             try {
                 client.getChunk(peer, manifest, index, chunks);
-                return next;
+                return;
             } catch (ChunkClient.LocalStorageException exception) {
                 throw exception;
             } catch (IOException exception) {
-                failed.add(peer);
+                if (Thread.currentThread().isInterrupted()) {
+                    throw exception;
+                }
+                sources.fail(peer);
                 if (lastFailure != null) {
                     exception.addSuppressed(lastFailure);
                 }
@@ -132,15 +151,39 @@ public final class Downloader {
         throw new IOException("No peer is available for chunk " + index);
     }
 
-    private static int selectSource(List<InetSocketAddress> peers, Set<InetSocketAddress> failed,
-                                    int start) {
-        for (int offset = 0; offset < peers.size(); offset++) {
-            int index = (start + offset) % peers.size();
-            if (!failed.contains(peers.get(index))) {
-                return index;
-            }
+    private static void requireNotInterrupted() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedIOException("Download interrupted");
         }
-        return -1;
+    }
+
+    private static final class Sources {
+        private final List<InetSocketAddress> peers;
+        private final Set<InetSocketAddress> failed = new HashSet<>();
+        private int next;
+
+        private Sources(List<InetSocketAddress> peers) {
+            this.peers = peers;
+        }
+
+        synchronized InetSocketAddress next() {
+            for (int offset = 0; offset < peers.size(); offset++) {
+                int index = (next + offset) % peers.size();
+                if (!failed.contains(peers.get(index))) {
+                    next = (index + 1) % peers.size();
+                    return peers.get(index);
+                }
+            }
+            return null;
+        }
+
+        synchronized void fail(InetSocketAddress peer) {
+            failed.add(peer);
+        }
+
+        synchronized void reset() {
+            next = 0;
+        }
     }
 
     public static final class DownloadInProgressException extends IOException {
