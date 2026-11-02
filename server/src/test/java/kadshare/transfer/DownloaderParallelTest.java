@@ -154,7 +154,6 @@ class DownloaderParallelTest {
                 maximum.accumulateAndGet(active.incrementAndGet(), Math::max);
                 nodeMaximum.accumulateAndGet(nodeActive.incrementAndGet(), Math::max);
                 counted = true;
-                entered.countDown();
                 if (stallAll) {
                     byte[] bytes = Arrays.copyOfRange(content, index * Manifest.CHUNK_SIZE,
                             (index + 1) * Manifest.CHUNK_SIZE);
@@ -163,6 +162,7 @@ class DownloaderParallelTest {
                     socket.getOutputStream().write(0);
                     socket.getOutputStream().write(bytes, 0, 1);
                     socket.getOutputStream().flush();
+                    entered.countDown();
                     try {
                         assertEquals(-1, socket.getInputStream().read());
                     } finally {
@@ -170,6 +170,7 @@ class DownloaderParallelTest {
                     }
                     return;
                 }
+                entered.countDown();
                 if (failFirst && index == 0) {
                     assertTrue(entered.await(3, TimeUnit.SECONDS));
                     KtpFrameCodec.writeHeader(socket.getOutputStream(), new KtpHeader(0x83, request.requestId(), 1));

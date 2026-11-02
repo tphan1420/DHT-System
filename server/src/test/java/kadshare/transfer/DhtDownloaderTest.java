@@ -159,6 +159,46 @@ class DhtDownloaderTest {
     }
 
     @Test
+    void recoveredJobResumesViaFreshProviderAndKeepsPreviouslyVerifiedChunk() throws Exception {
+        byte[] original = new byte[600_000];
+        new Random(116).nextBytes(original);
+        try (Node source = new Node("restart-source")) {
+            Manifest manifest = prepare(source, original);
+            java.util.UUID oldId = java.util.UUID.randomUUID();
+            try (Node first = new Node("restart-target")) {
+                first.manifests.put(manifest);
+                byte[] chunk = source.chunks.readVerified(manifest, 0);
+                first.chunks.put(manifest, 0, new java.io.ByteArrayInputStream(chunk), chunk.length);
+                new kadshare.storage.DownloadJobStore(first.root).create(new kadshare.storage.DownloadJobStore.Entry(
+                        oldId, manifest.fileId(), 1, java.time.Instant.now(),
+                        kadshare.storage.DownloadJobStore.Outcome.PENDING));
+            }
+            Files.delete(source.root.resolve("files").resolve(manifest.fileId().hex()).resolve("chunks/00000000.chunk"));
+            try (Node reopened = new Node("restart-target");
+                 JobRegistry registry = new JobRegistry(reopened.downloads, new kadshare.storage.DownloadJobStore(reopened.root))) {
+                new kadshare.storage.FileRecovery(reopened.root, reopened.commits).recover();
+                registry.recover(reopened.manifests, reopened.chunks, reopened.commits);
+                assertEquals(JobRegistry.State.WAITING_USER, registry.find(oldId).orElseThrow().state());
+                assertEquals(262_144, registry.find(oldId).orElseThrow().verifiedBytes());
+                assertTrue(reopened.providers.find(new NodeId(manifest.fileId().toBytes()), 50).isEmpty());
+                publish(source, reopened, manifest);
+                var resumed = registry.resume(oldId);
+                assertNotEquals(oldId, resumed.jobId());
+                var complete = assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                    while (true) {
+                        var snapshot = registry.find(resumed.jobId()).orElseThrow();
+                        if (snapshot.state().terminal()) return snapshot;
+                        Thread.sleep(5);
+                    }
+                });
+                assertEquals(JobRegistry.State.COMPLETE, complete.state());
+                assertTrue(reopened.commits.isVerifiedComplete(manifest.fileId()));
+                assertContent(reopened, manifest, original);
+            }
+        }
+    }
+
+    @Test
     void httpRequestFindsProviderDownloadsTcpAndReturnsCompletedJob() throws Exception {
         byte[] original = new byte[600_000];
         new Random(104).nextBytes(original);

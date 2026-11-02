@@ -238,3 +238,24 @@ Câu hỏi vấn đáp:
 
 Bài thực hành: đổi chu kỳ publisher trong test TTL ngắn từ 4 sang 3 giây,
 chạy lại test để thấy record vẫn hết hạn và chỉ trở lại vào lượt sau.
+## Download job recovery integrated with upload — 02/11/2026
+
+- Base: origin/main 67a1cbf, with local download-job persistence/recovery changes.
+- Offline Maven test run with the cached repository: BUILD SUCCESS; 546 tests,
+  0 failures/errors/skipped. Includes upload, HTTP restart, job recovery and DHT/TCP resume.
+- The earlier test run was interrupted after network timeouts; the completed run above
+  was started after granting localhost network access. This does not establish that
+  every earlier timeout was caused by sandbox restrictions.
+- Cancellation fixture now signals readiness after sending the partial response,
+  preventing cancellation from racing ahead of its socket-close observation setup.
+- Two real NodeMain processes: upload a 600000-byte Unicode-named file on A,
+  publish provider via DHT, download on B without an existing manifest, export and
+  compare SHA-256. Empty-file upload/download/export also passed.
+- Stop A and restart B with the same data directory: GET the original download
+  Job ID returns COMPLETE; content export still matches the original SHA-256.
+- Evidence is stored outside the repository under the chat workspace:
+  work/integrated-recovery-tests-network.log and
+  work/upload-e2e-67a1cbf/run-1793623520770/result.json.
+- JavaScript syntax check and docker compose config --quiet passed. Browser button
+  operations, container execution, power-loss durability and R=3 replication were
+  not verified by this change.

@@ -109,6 +109,10 @@ public final class ApiServer implements AutoCloseable {
             response = route(exchange);
         } catch (RequestError error) {
             response = error(error.status, error.code, error.getMessage());
+        } catch (java.io.UncheckedIOException exception) {
+            response = exception.getCause() instanceof StorageFullException
+                    ? error(507, "STORAGE_FULL", "Local storage is full")
+                    : error(500, "IO_ERROR", "Could not persist download job");
         } catch (NoSuchElementException exception) {
             response = error(404, "NOT_FOUND", "Job not found");
         } catch (NoSuchFileException exception) {
@@ -219,7 +223,8 @@ public final class ApiServer implements AutoCloseable {
                 }
                 var previous = jobs.find(id).orElseThrow();
                 if (previous.state() != JobRegistry.State.FAILED
-                        && previous.state() != JobRegistry.State.CANCELLED) {
+                        && previous.state() != JobRegistry.State.CANCELLED
+                        && previous.state() != JobRegistry.State.WAITING_USER) {
                     throw new IllegalStateException("Job cannot resume");
                 }
                 if (verifiedLocal(previous.fileId()) == null) requireNetwork();
