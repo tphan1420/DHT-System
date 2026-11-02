@@ -45,3 +45,20 @@ These are likely oral-defense topics.
 - **What the AI suggested:**
 - **What we decided and why:**
 - **What the AI got wrong or missed (if anything):**
+
+## Web upload integration — 02/11/2026
+
+- `node --check server/src/main/resources/web/app.js`: exit 0.
+- `mvn -f server/pom.xml -Dtest=ApiServerTest test`: 13 tests passed, no failure/error/skipped.
+- Browser at `http://127.0.0.1:8080/`, using an existing running node: selected two files,
+  clicked Gửi lên node, followed real upload jobs. Unicode filename `upload-ui-check-báo+cáo.txt`
+  containing the five bytes `hello` returned SHA-256
+  `2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824`;
+  the empty file returned `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
+  Both showed verified local storage and LOCAL_ONLY for the one-node network.
+- Browser-only fetch fixtures simulated HTTP 503 and a failed poll. The UI displayed the
+  rejection, then separately resumed a real job with Kiểm tra lại tác vụ; POST count stayed 1.
+  These error fixtures do not claim a real DHT outage. Reload removed the fixtures afterward.
+- Fixture files remain under ignored `server/target/ui-check/`; uploaded test content remains
+  in ignored local node storage. No Docker runtime, real remote announce, 1 GiB file or load
+  benchmark was checked for this frontend change.
