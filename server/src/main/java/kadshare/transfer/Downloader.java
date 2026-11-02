@@ -18,6 +18,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 public final class Downloader {
     private static final int MAX_ATTEMPTS = 3;
@@ -48,6 +49,12 @@ public final class Downloader {
     }
 
     public Manifest download(List<InetSocketAddress> peers, FileId fileId) throws IOException {
+        return download(peers, fileId, progress -> { });
+    }
+
+    public Manifest download(List<InetSocketAddress> peers, FileId fileId,
+                             Consumer<DownloadProgress> observer) throws IOException {
+        Objects.requireNonNull(observer, "observer");
         Objects.requireNonNull(peers, "peers");
         Objects.requireNonNull(fileId, "fileId");
         List<InetSocketAddress> sources = List.copyOf(new LinkedHashSet<>(peers));
@@ -58,33 +65,42 @@ public final class Downloader {
             }
         }
         try {
+            requireNotInterrupted();
             try {
-                return commits.commit(fileId);
+                Manifest local = commits.commit(fileId);
+                observer.accept(DownloadProgress.verified(local));
+                return local;
             } catch (NoSuchFileException exception) {
-                // Local bytes may be complete even if the previous session never committed them.
             }
             if (sources.isEmpty()) {
                 throw new IllegalArgumentException("At least one peer is required");
             }
+            observer.accept(DownloadProgress.phase(DownloadProgress.Phase.MANIFEST));
             Manifest remote = fetchManifest(selection, fileId);
             if (manifests.put(remote) == ManifestStore.PutResult.CONFLICT) {
                 throw new MetadataConflictException(fileId);
             }
             Manifest accepted = manifests.get(fileId);
+            DownloadProgress.Tracker progress = new DownloadProgress.Tracker(accepted, observer);
+            progress.publish(DownloadProgress.Phase.DOWNLOADING);
             List<Callable<Void>> tasks = new ArrayList<>();
             selection.reset();
             for (int index = 0; index < accepted.chunkCount(); index++) {
                 try {
                     chunks.readVerified(accepted, index);
+                    progress.chunkVerified(index);
                 } catch (NoSuchFileException exception) {
                     int chunkIndex = index;
                     tasks.add(() -> {
                         fetchChunk(selection, accepted, chunkIndex);
+                        progress.chunkVerified(chunkIndex);
                         return null;
                     });
                 }
             }
             scheduler.run(tasks);
+            requireNotInterrupted();
+            progress.publish(DownloadProgress.Phase.VERIFYING);
             requireNotInterrupted();
             return commits.commit(fileId);
         } finally {

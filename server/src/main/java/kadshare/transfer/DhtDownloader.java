@@ -17,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 
 public final class DhtDownloader {
     private final NodeId localNodeId;
@@ -35,12 +36,22 @@ public final class DhtDownloader {
     }
 
     public Manifest download(FileId fileId) throws IOException, TimeoutException, InterruptedException {
+        return download(fileId, progress -> { });
+    }
+
+    public Manifest download(FileId fileId, Consumer<DownloadProgress> observer)
+            throws IOException, TimeoutException, InterruptedException {
         Objects.requireNonNull(fileId, "fileId");
+        Objects.requireNonNull(observer, "observer");
+        observer.accept(DownloadProgress.phase(DownloadProgress.Phase.CHECKING_LOCAL));
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Download interrupted");
         try {
-            return commits.commit(fileId);
+            Manifest local = commits.commit(fileId);
+            observer.accept(DownloadProgress.verified(local));
+            return local;
         } catch (NoSuchFileException exception) {
-            // Only missing local data requires provider discovery.
         }
+        observer.accept(DownloadProgress.phase(DownloadProgress.Phase.LOOKUP));
         NodeId key = new NodeId(fileId.toBytes());
         List<ProviderEntry> providers = new ArrayList<>(
                 localProviders.find(key, ProviderStore.MAX_PROVIDERS_PER_KEY));
@@ -69,7 +80,7 @@ public final class DhtDownloader {
             throw new NoProvidersException(fileId);
         }
         try {
-            return downloader.download(List.copyOf(peers), fileId);
+            return downloader.download(List.copyOf(peers), fileId, observer);
         } catch (IOException exception) {
             if (lookupFailure != null) {
                 exception.addSuppressed(lookupFailure);
