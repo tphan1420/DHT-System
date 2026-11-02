@@ -7,6 +7,8 @@ import kadshare.protocol.tcp.ChunkClient;
 import kadshare.transfer.Downloader;
 import kadshare.transfer.DhtDownloader;
 import kadshare.transfer.JobRegistry;
+import kadshare.transfer.UploadService;
+import kadshare.transfer.ProviderPublisher;
 import kadshare.dht.DhtNode;
 import kadshare.dht.LookupEngine;
 import kadshare.dht.RpcClient;
@@ -61,7 +63,9 @@ public final class NodeMain {
         Downloader downloader = new Downloader(manifests, chunks, fileCommitService, new ChunkClient(config));
         JobRegistry jobs = new JobRegistry(new DhtDownloader(nodeId, providers, lookup, downloader, fileCommitService));
         ApiServer api = new ApiServer(config, jobs, fileCommitService,
-                () -> dhtNode.state() == DhtNode.State.JOINED);
+                () -> dhtNode.state() == DhtNode.State.JOINED,
+                new UploadService(manifests, chunks, fileCommitService),
+                new ProviderPublisher(config, lookup, rpcClient, fileCommitService));
 
         try {
             transport.start();

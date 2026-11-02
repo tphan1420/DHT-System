@@ -17,6 +17,8 @@ node_modules/
 *.so
 
 # Java
+/data/
+/server/data/
 node-id.hex
 target/
 *.class

@@ -106,7 +106,22 @@ Manifest tối đa 524288 byte UTF-8 và có đúng sáu trường:
 
 ### 3.3 HTTP/JSON
 
-Metadata request tối đa 16 KiB. Handler HTTP có giới hạn 10 giây cho request điều khiển, sau đó đóng kết nối; job đã nhận vẫn chạy độc lập. Upload chưa được nối vào handler này; quy tắc ghi chunk của endpoint content được mô tả bên dưới.
+Metadata request tối đa 16 KiB. Handler HTTP có giới hạn 10 giây cho request điều khiển, sau đó đóng kết nối; job đã nhận vẫn chạy độc lập. Upload dùng giới hạn nhận body riêng, không áp dụng deadline điều khiển này.
+
+POST `/api/uploads` nhận byte gốc với Content-Length bắt buộc (0–1 GiB) và X-File-Name
+percent-encoded UTF-8, decode một lần; dấu `+` giữ nguyên. Node phải JOINED; chỉ trả
+202 sau khi staging nhận đủ body. Body không tiến triển trong TCP_READ_TIMEOUT_MS hoặc
+nhận quá 10 phút sẽ bị đóng; body dở không tạo tác vụ nền. Thiếu length trả 411,
+quá lớn 413, tên/body sai 400, chưa sẵn sàng/hết slot 503, đầy đĩa 507.
+
+GET `/api/jobs/{UUID}` trả cả upload và download theo `kind`. Upload có fileId null
+trước khi băm; state là QUEUED, PROCESSING, COMPLETE hoặc FAILED; tiến độ gồm fileSize,
+verifiedBytes, chunksDone, chunksTotal. localStored xác nhận bản local đã được commit;
+announceState là NOT_STARTED, PUBLISHED, PARTIAL, FAILED hoặc LOCAL_ONLY, kèm
+announceAttempted/announceSucceeded/announceError. COMPLETE không bảo đảm announce thành
+công. Replica chưa chạy có replicationState=NOT_STARTED, replicaTarget=3,
+replicaSucceeded=0 và replicaNodeIds rỗng. Upload không hỗ trợ cancel/resume, trả 409
+UNSUPPORTED_JOB_ACTION; download giữ state machine và cancel/resume riêng.
 
 GET `/api/files/{fileId}/content` chỉ xuất bản local đã sẵn sàng, xác minh hash trước header 200 và giữ lease đọc đến khi kết thúc. Response có Content-Length, Content-Disposition filename/filename* UTF-8; đọc từng chunk, không gom toàn file vào RAM. Thiếu file trả 404, chưa sẵn sàng/hỏng trả 409. Sau header 200, lỗi chỉ đóng stream. Chuẩn bị response giới hạn 10 giây; khi xuất không có deadline tổng, mỗi lần ghi chunk giới hạn 10 giây.
 
@@ -232,6 +247,7 @@ Khi GET phát hiện dữ liệu thiếu/hỏng, file ngừng được phục v�
 |:----:|---------|
 | 200 / 202 / 204 | Đọc thành công / nhận job / xóa thành công |
 | 400 | ID, JSON, tên hoặc tham số sai |
+| 405 / 415 | Method không được hỗ trợ / Content-Type không phù hợp |
 | 404 | Job hoặc dữ liệu cục bộ không tồn tại |
 | 409 | Trạng thái xung đột hoặc file chưa sẵn sàng |
 | 411 | Upload thiếu `Content-Length` |

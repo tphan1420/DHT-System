@@ -38,6 +38,11 @@ Không giữ lock, permit hoặc transaction trong lúc chờ socket, retry back
 | `Downloader`, `DownloadScheduler`, `Replicator` | Chọn provider, retry, hủy/resume và tạo replica | Hải phối hợp Thành |
 | `ApiServer`, Web UI | HTTP API, job view, upload/download/export | Hải |
 
+`ApiServer` dùng một HTTP listener cho static web và API. Download chạy qua `JobRegistry`;
+`UploadApiHandler` sở hữu staging/registry upload và gọi `UploadService → storage →
+ProviderPublisher → DHT`. GET job tra cứu hai registry theo UUID. Hai loại tác vụ dùng
+chung storage và DHT của `NodeMain`; chỉ file đã xác minh đầy đủ mới được announce.
+
 ```mermaid
 flowchart TD
     UI[Browser Web UI] --> API[ApiServer]
@@ -58,9 +63,15 @@ flowchart TD
 | Pending UDP RPC | dispatcher response task, RPC caller, shutdown | Concurrent map; kiểm tra trước khi xóa entry có điều kiện; `finally` cleanup |
 | Manifest/chunk và staging | TCP handlers, upload/download, recovery | File tạm riêng; khóa ngắn theo file khi chốt ghi; hash trước khi công bố |
 | Download jobs | API, scheduler, worker, cancel/resume | Chuyển state đồng bộ; generation ID và cờ hủy |
+| Upload jobs | HTTP handler, worker upload | Monitor ngắn cho registry/counter, snapshot đồng bộ riêng; không giữ khóa khi I/O |
 | Provider in-flight count | downloader workers | Chọn nguồn và tăng count trong cùng vùng đồng bộ; giảm trong `finally` |
 
 Không giới hạn tổng dung lượng bằng quota; ghi lỗi phải dọn dữ liệu tạm và không công nhận file hoàn tất. Mỗi node dùng thư mục dữ liệu riêng.
+
+Upload đang nhận/xử lý giới hạn bởi MAX_INBOUND_TRANSFERS; registry giữ tối đa 1024 job
+trong RAM. Handler nhận body có watchdog riêng, độc lập deadline request điều khiển.
+Shutdown dừng HTTP và dọn worker upload/download trước khi đóng DHT. Job chưa bền vững
+qua restart; crash có thể để lại staging, không coi staging là file sẵn sàng.
 
 Download ưu tiên xác minh dữ liệu local, chỉ tìm peer khi thiếu dữ liệu. Timeout và giới hạn kết nối lấy từ biến môi trường.
 

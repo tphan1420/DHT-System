@@ -3,6 +3,9 @@
 const fileInput = document.querySelector("#file-input");
 const selectedList = document.querySelector("#selected-files");
 const dropZone = document.querySelector("#drop-zone");
+const uploadButton = document.querySelector("#upload-files");
+const uploadEntries = new Map();
+let sending = false;
 let selectedFiles = [];
 let toastTimer;
 
@@ -29,12 +32,15 @@ function renderSelectedFiles() {
     name.className = "selected-file-name";
     name.textContent = file.name;
     const detail = document.createElement("small");
-    detail.textContent = `${formatBytes(file.size)} · Đã chọn trên máy, chưa gửi`;
+    const entry = uploadEntries.get(file);
+    detail.textContent = `${formatBytes(file.size)} · ${entry ? entry.message : "Đã chọn, chưa gửi"}`;
     name.append(detail);
+    if (entry?.job?.fileId) appendFileId(name, entry.job.fileId);
     const remove = document.createElement("button");
     remove.className = "remove-file";
     remove.type = "button";
     remove.textContent = "×";
+    remove.disabled = sending || Boolean(entry?.polling);
     remove.setAttribute("aria-label", `Bỏ chọn ${file.name}`);
     remove.addEventListener("click", () => {
       selectedFiles.splice(index, 1);
@@ -43,9 +49,148 @@ function renderSelectedFiles() {
     item.append(name, remove);
     selectedList.append(item);
   });
+  uploadButton.disabled = sending || !selectedFiles.some(file => !uploadEntries.has(file));
+  uploadButton.textContent = sending ? "Đang gửi…" : "Gửi lên node";
+  renderUploadJobs();
 }
 
+function appendFileId(parent, fileId) {
+  const code = document.createElement("code");
+  code.className = "upload-file-id";
+  code.textContent = `File ID: ${fileId}`;
+  parent.append(code);
+}
+
+function renderUploadJobs() {
+  const list = document.querySelector("#upload-jobs");
+  list.replaceChildren();
+  document.querySelector("#upload-jobs-empty").hidden = uploadEntries.size > 0;
+  updateJobCount();
+  for (const [file, entry] of uploadEntries) {
+    const item = document.createElement("li");
+    const name = document.createElement("strong");
+    name.textContent = file.name;
+    const status = document.createElement("p");
+    status.textContent = entry.message;
+    item.append(name, status);
+    if (entry.job) {
+      const jobId = document.createElement("small");
+      jobId.textContent = `Job: ${entry.job.jobId}`;
+      item.append(jobId);
+      if (entry.job.fileId) appendFileId(item, entry.job.fileId);
+    }
+    if (entry.paused) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "button small";
+      retry.textContent = "Kiểm tra lại tác vụ";
+      retry.addEventListener("click", () => { void followJob(file, entry); });
+      item.append(retry);
+    }
+    list.append(item);
+  }
+}
+
+async function readApiResponse(response) {
+  let result;
+  try { result = await response.json(); }
+  catch { throw new Error(`Node trả dữ liệu không hợp lệ (HTTP ${response.status}).`); }
+  if (!response.ok) {
+    const error = new Error(result.message || result.error || `HTTP ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+
+function jobMessage(job) {
+  const local = job.localStored ? "Đã lưu và xác minh bản local. " : "";
+  if (job.state === "CANCELLED") return `${local}Tác vụ đã dừng.`;
+  if (job.state === "FAILED") return `${local}Tác vụ lỗi: ${job.error?.message || job.error?.code || "Không rõ lỗi"}.`;
+  if (job.state !== "COMPLETE") {
+    return `${local}${job.state === "QUEUED" ? "Đã nhận tác vụ" : "Đang xử lý"} · ${formatBytes(job.verifiedBytes)} đã xác minh.`;
+  }
+  const announce = {
+    PUBLISHED: `Đã công bố DHT tới ${job.announceSucceeded}/${job.announceAttempted} node.`,
+    PARTIAL: `Công bố DHT một phần: ${job.announceSucceeded}/${job.announceAttempted} node.`,
+    FAILED: "Công bố DHT thất bại.",
+    LOCAL_ONLY: "Chưa có node khác để công bố DHT.",
+    NOT_STARTED: "Chưa công bố DHT."
+  };
+  return `${local}${announce[job.announceState] || "Chưa rõ kết quả DHT."}`
+    + (job.announceError ? ` ${job.announceError}` : "");
+}
+
+async function followJob(file, entry) {
+  if (entry.polling) return;
+  entry.polling = true;
+  entry.paused = false;
+  renderSelectedFiles();
+  try {
+    while (true) {
+      const response = await fetch(`/api/jobs/${entry.job.jobId}`, { signal: AbortSignal.timeout(15000) });
+      const job = await readApiResponse(response);
+      if (job.jobId !== entry.job.jobId || job.kind !== "UPLOAD") throw new Error("Job trả về không khớp.");
+      entry.job = job;
+      entry.message = jobMessage(job);
+      renderSelectedFiles();
+      if (["COMPLETE", "FAILED", "CANCELLED"].includes(job.state)) break;
+      // Wait after each response: there is never more than one poll in flight for this job.
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  } catch (error) {
+    entry.paused = true;
+    entry.message = `${entry.job.localStored ? "Đã lưu bản local. " : ""}Chưa lấy được trạng thái mới: ${error.message} Bấm kiểm tra lại trong Tác vụ; không cần gửi lại file.`;
+  } finally {
+    entry.polling = false;
+    renderSelectedFiles();
+  }
+}
+
+async function uploadSelectedFiles() {
+  if (sending) return;
+  const files = selectedFiles.filter(file => !uploadEntries.has(file));
+  if (!files.length) return;
+  sending = true;
+  renderSelectedFiles();
+  try {
+    for (const file of files) {
+      const entry = { message: "Đang gửi lên node…", job: null, polling: false, paused: false };
+      uploadEntries.set(file, entry);
+      renderSelectedFiles();
+      try {
+        const response = await fetch("/api/uploads", {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) },
+          body: file,
+          signal: AbortSignal.timeout(610000)
+        });
+        const job = await readApiResponse(response);
+        if (response.status !== 202 || job.kind !== "UPLOAD"
+            || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(job.jobId)) {
+          throw new Error("Node chưa trả về job upload hợp lệ.");
+        }
+        entry.job = job;
+        entry.message = jobMessage(job);
+        void followJob(file, entry);
+      } catch (error) {
+        entry.message = error.status
+          ? `Node từ chối upload (HTTP ${error.status}): ${error.message}. Bỏ chọn rồi chọn lại nếu muốn gửi lại.`
+          : `Chưa xác nhận nhận tác vụ: ${error.message} Không tự gửi lại; nếu lỗi mạng, node có thể đã nhận file.`;
+        notify(`Không xác nhận được upload “${file.name}”. Xem chi tiết trong Tác vụ.`);
+      }
+      renderSelectedFiles();
+    }
+  } finally {
+    sending = false;
+    renderSelectedFiles();
+  }
+}
+
+uploadButton.addEventListener("click", () => { void uploadSelectedFiles(); });
+
 function selectFiles(files) {
+  if (sending) { notify("Chờ gửi xong các file đang chọn trước khi thêm file mới."); return; }
   let added = 0;
   for (const file of files) {
     if (file.size > 1_073_741_824) {
@@ -58,7 +203,7 @@ function selectFiles(files) {
     added++;
   }
   renderSelectedFiles();
-  if (added) notify(`Đã chọn ${added} file. Các file vẫn chưa được gửi lên node.`);
+  if (added) notify(`Đã chọn ${added} file. Bấm “Gửi lên node” để upload.`);
 }
 
 document.querySelector("#choose-file").addEventListener("click", () => fileInput.click());
@@ -249,7 +394,7 @@ async function actOnJob(id, action) {
 
 function renderJob(job) {
   document.querySelector("#jobs-empty").hidden = true;
-  document.querySelector(".nav-tag").textContent = String(jobs.size);
+  updateJobCount();
   let card = cards.get(job.jobId);
   if (!card) {
     const root = document.createElement("article");
@@ -330,3 +475,8 @@ try {
     }
   }
 } catch { }
+
+function updateJobCount() {
+  document.querySelector('.nav-item[href="#jobs"] .nav-tag').textContent = String(jobs.size + uploadEntries.size);
+}
+renderSelectedFiles();

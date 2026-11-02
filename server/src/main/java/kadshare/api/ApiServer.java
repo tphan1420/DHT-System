@@ -12,6 +12,8 @@ import kadshare.storage.StorageFullException;
 import java.util.Map;
 import java.nio.charset.StandardCharsets;
 import kadshare.transfer.JobRegistry;
+import kadshare.transfer.UploadService;
+import kadshare.transfer.ProviderPublisher;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -26,6 +28,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 public final class ApiServer implements AutoCloseable {
+    static {
+        // Do not drain a rejected upload body: an untrusted sender may never finish it.
+        System.setProperty("sun.net.httpserver.drainAmount", "0");
+        System.setProperty("sun.net.httpserver.maxReqTime", "600");
+    }
     private final InetSocketAddress address;
     private final JobRegistry jobs;
     private final FileCommitService commits;
@@ -36,10 +43,18 @@ public final class ApiServer implements AutoCloseable {
     private final int timeoutMillis;
     private HttpServer server;
     private boolean closed;
+    private UploadApiHandler uploads;
 
     public ApiServer(NodeConfig config, JobRegistry jobs, FileCommitService commits,
                      BooleanSupplier networkReady) {
         this(new InetSocketAddress(config.httpBindAddress(), config.httpPort()), jobs, commits, networkReady);
+    }
+
+    public ApiServer(NodeConfig config, JobRegistry jobs, FileCommitService commits,
+                     BooleanSupplier networkReady, UploadService uploadService,
+                     ProviderPublisher publisher) {
+        this(config, jobs, commits, networkReady);
+        uploads = new UploadApiHandler(config, uploadService, publisher, networkReady);
     }
 
     ApiServer(InetSocketAddress address, JobRegistry jobs, FileCommitService commits,
@@ -73,6 +88,11 @@ public final class ApiServer implements AutoCloseable {
     }
 
     private void handle(HttpExchange exchange) throws IOException {
+        // Upload owns a streaming-body deadline, independent of short control requests.
+        if (uploads != null && exchange.getRequestURI().getRawPath().equals("/api/uploads")) {
+            uploads.handleUpload(exchange);
+            return;
+        }
         Thread handler = Thread.currentThread();
         var deadline = deadlines.schedule(handler::interrupt, timeoutMillis, TimeUnit.MILLISECONDS);
         try {
@@ -182,11 +202,17 @@ public final class ApiServer implements AutoCloseable {
             if (parts.length == 4) {
                 requireMethod(exchange, "GET");
                 requireEmpty(exchange);
+                byte[] upload = uploads == null ? null : uploads.findJob(id);
+                if (upload != null) return new Response(200, upload);
                 return job(200, jobs.find(id).orElseThrow());
             }
             if (parts.length == 5 && (parts[4].equals("cancel") || parts[4].equals("resume"))) {
                 requireMethod(exchange, "POST");
                 requireEmpty(exchange);
+                if (uploads != null && uploads.containsJob(id)) {
+                    throw new RequestError(409, "UNSUPPORTED_JOB_ACTION",
+                            "Cancel/resume is only supported for download jobs");
+                }
                 if (parts[4].equals("cancel")) {
                     var cancelled = jobs.cancel(id);
                     return job(cancelled.state().terminal() ? 200 : 202, cancelled);
@@ -313,6 +339,7 @@ public final class ApiServer implements AutoCloseable {
             stopping = server;
         }
         if (stopping != null) stopping.stop(0);
+        if (uploads != null) uploads.close();
         deadlines.shutdownNow();
         handlers.shutdownNow();
         handlers.close();

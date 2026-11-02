@@ -149,3 +149,41 @@ Maven đã được thử nhưng không có BUILD SUCCESS: Windows sandbox/JDK b
 Đã biên dịch sources/tests và chạy trực tiếp JUnit Platform Launcher 1.12.1 + JUnit Jupiter 5.12.1 (cùng phiên bản dependency của pom). Runner và dependency copy cục bộ ngoài repo tại C:\Users\Legion\Documents\Codex\manifest-store-check. Compiler in được cảnh báo AccessDeniedException lúc đóng JAR nhưng tạo đủ class; JUnit đã tìm và thực thi các test. Cấu hình riêng cho lần chạy: -Djunit.jupiter.tempdir.cleanup.mode.default=NEVER và java.io.tmpdir trỏ tới workspace/work/junit-sync-temp, vì JUnit tự dọn thư mục test cũng gặp lỗi toRealPath của sandbox. Không tắt cleanup trong code store hoặc sửa test để bỏ kiểm tra cleanup.
 
 Kết quả thực tế: 114 tests found, 114 started, 114 successful, 0 failed, 0 skipped. Log giữ ngoài repo tại C:\Users\Legion\Documents\Codex\manifest-store-check\test-results.txt. JUnit temp directories được giữ làm artifact lần chạy, không phải rác temp của store. Chưa xác nhận Maven pipeline, Docker, multi-process, fault injection đĩa, quota hoặc crash recovery; cần chạy lại mvn -f server/pom.xml test trong terminal thông thường trước commit/PR.
+
+
+## Web upload integration — 02/11/2026
+
+- `node --check server/src/main/resources/web/app.js`: exit 0.
+- `mvn -f server/pom.xml -Dtest=ApiServerTest test`: 13 tests passed, no failure/error/skipped.
+- Browser at `http://127.0.0.1:8080/`, using an existing running node: selected two files,
+  clicked Gửi lên node, followed real upload jobs. Unicode filename `upload-ui-check-báo+cáo.txt`
+  containing the five bytes `hello` returned SHA-256
+  `2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824`;
+  the empty file returned `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
+  Both showed verified local storage and LOCAL_ONLY for the one-node network.
+- Browser-only fetch fixtures simulated HTTP 503 and a failed poll. The UI displayed the
+  rejection, then separately resumed a real job with Kiểm tra lại tác vụ; POST count stayed 1.
+  These error fixtures do not claim a real DHT outage. Reload removed the fixtures afterward.
+- Fixture files remain under ignored `server/target/ui-check/`; uploaded test content remains
+  in ignored local node storage. No Docker runtime, real remote announce, 1 GiB file or load
+  benchmark was checked for this frontend change.
+
+## Merge main into upload API — 02/11/2026
+
+- Base: origin/main a24dfe1 (download API/UI); upload head: bc2d8b5.
+- `mvn -f server/pom.xml test`: BUILD SUCCESS; 531 tests, 0 failures/errors/skipped.
+- Download API tests are retained in ApiServerTest; the 13 previous upload/static tests
+  are retained in UploadApiServerTest. Two new integration tests verify:
+  1. Upload bytes, GET the upload job, POST a local download job, then export identical
+     bytes through the same listener; upload cancel/resume returns 409.
+  2. A 60-byte upload sent one byte per 200 ms lasts over 10 seconds and still returns
+     202/COMPLETE, while each reception remains within the no-progress timeout.
+- Existing tests for download cancellation/resume, parallel worker cleanup, read leases,
+  corrupted exports, abrupt disconnects and HTTP metadata timeout also passed.
+- `node --check server/src/main/resources/web/app.js`: exit 0.
+- `docker compose config --quiet`: exit 0. Docker Engine is unavailable (missing
+  dockerDesktopLinuxEngine pipe), so no container build/start was verified.
+- Java debugger reported startup, but the session exited and localhost:8080 refused
+  the browser connection. No automatic relaunch was attempted; live UI verification
+  on the merged build remains unconfirmed. Historical browser evidence above belongs
+  to the earlier upload branch, not this merged backend/frontend.

@@ -21,7 +21,9 @@ Server này chỉ phục vụ file tĩnh, không phải HTTP API của node Java
 - Kiểm tra File ID 64 ký tự hex thường, chỉ kiểm cú pháp, không xác nhận file tồn tại.
 - Phần download gọi HTTP API thật để tạo và theo dõi job, hủy/resume và xuất bản đã xác minh.
 - Mục Tác vụ hiển thị snapshot từ node, không mô phỏng tiến độ. Trình duyệt giữ tối đa 50 Job ID để tra cứu lại sau reload; lịch sử server chưa bền vững qua restart.
-- Phần chọn file upload vẫn chỉ giữ tham chiếu trong trình duyệt, chưa gửi nội dung. Reload bỏ danh sách file đã chọn.
+- Upload gửi byte gốc qua POST /api/uploads với tên percent-encoded và theo dõi GET job;
+  hiển thị File ID, lưu local và kết quả DHT riêng. Reload bỏ danh sách upload đang theo dõi,
+  không hủy job trên node. Danh sách download giữ tối đa 50 UUID trong localStorage.
 
 ## Dùng với node Java
 
@@ -40,7 +42,7 @@ Nhập File ID trong File của tôi, bấm Bắt đầu tải; xem tiến độ
 | Mạng | Node ID, DHT state và snapshot peer/bucket | `GET /api/status`, `GET /api/peers` |
 
 Chưa chốt JSON response cho danh sách file/peer trong UI; cần đối chiếu implementation API trước khi tích hợp.
-API download/job/content đã nối; danh sách file, trạng thái/peer và upload chưa nối trong phần này.
+API upload/download/job/content đã nối; danh sách file và trạng thái/peer chưa tích hợp.
 Chưa có endpoint liệt kê toàn bộ jobs trong đặc tả: UI sẽ theo dõi job ID trả về từ các thao tác mình tạo.
 Không coi HTTP 202 là đã hoàn tất, không coi 100% chunk là đã xác minh toàn file.
 Các chức năng xóa file/replicate có thể bổ sung sau; thao tác xóa cần xác nhận và chỉ xóa dữ liệu cục bộ.
@@ -51,11 +53,31 @@ Hợp đồng mạng: [protocol-design.md](../../../../../docs/protocol-design.m
 
 - `selectFiles` nhận file do người dùng chọn, kiểm kích thước và trùng, giữ tham chiếu trong RAM rồi render metadata; không đọc nội dung hay gửi file.
 - `renderSelectedFiles` dùng `textContent` để tên file không trở thành HTML; bỏ chọn chỉ xóa tham chiếu khỏi danh sách trình duyệt.
+- `uploadSelectedFiles` chỉ POST file chưa gửi, khóa nút gửi lặp và dùng File làm body;
+  browser tự đặt Content-Length. `followJob` theo dõi riêng kind UPLOAD, cho fileId null
+  trước khi băm, dừng ở trạng thái cuối. Lỗi poll giữ job ID và cho kiểm tra lại bằng GET.
+  Upload dùng fetch riêng để giữ X-File-Name và timeout dài; không dùng requestJob của
+  download vì hàm đó gửi JSON và yêu cầu File ID có sẵn.
+- Mục Tác vụ giữ hai nhóm upload/download; mỗi nhóm render vào container riêng và dùng
+  chung số đếm trên thanh điều hướng. Không đổi cancel/resume của download sang upload.
 - `showView` đối chiếu hash với ba trang cho phép rồi đổi trang và trạng thái điều hướng; không ghép hash tùy ý vào selector.
 - Server preview chỉ đọc các asset trong danh sách cố định, trả 404 cho API; không đọc file theo đường dẫn tùy ý từ request.
 
 Download dùng `requestJob` để kiểm response, `watchJob` để render/sắp poll, `pollJob` để đọc snapshot và `actOnJob` để hủy/resume. Revision loại response GET cũ khi có thao tác mới; không cho snapshot cũ đè trạng thái vừa nhận. Poll dùng setTimeout sau mỗi response nên không chồng request trong luồng bình thường; lỗi kết nối thử lại sau 3 giây, 404 dừng poll.
 
-Vấn đáp: chọn file đã upload chưa? **Chưa, chỉ có metadata trên trình duyệt.** File ID đúng định dạng có chắc tải được không? **Không, phải có nguồn và xác minh thành công.** Đủ byte đã COMPLETE chưa? **Chưa, còn VERIFYING/commit.** Reload có tự tạo job không? **Không, chỉ GET lại Job ID đã lưu.**
+Vấn đáp: chọn file đã upload chưa? **Chưa, phải bấm Gửi lên node.** File ID đúng định dạng có chắc tải được không? **Không, phải có nguồn và xác minh thành công.** Đủ byte đã COMPLETE chưa? **Chưa, còn VERIFYING/commit.** Reload có tự tạo download job không? **Không, chỉ GET lại Job ID đã lưu.**
+
+Để tự đọc phần ghép backend: ApiServer chọn POST upload trước khi đặt deadline điều
+khiển 10 giây; UploadApiHandler tự nhận/kiểm body và dùng buffer nhỏ để staging.
+findJob lấy tham chiếu dưới monitor ngắn rồi serialize snapshot ngoài khóa registry.
+GET job tìm upload trước, nếu không có mới tra download. Cancel/resume upload trả 409;
+không đưa UUID upload vào state machine download. close dừng HTTP trước khi dọn hai
+registry, nên worker không đợi DHT đã bị đóng. Lỗi receive xóa staging/trả slot trong
+finally; lỗi xử lý nền giữ dữ liệu chưa hoàn chỉnh cho storage recovery kiểm tra lại.
+
+Câu hỏi ghép hai luồng: **Vì sao upload không dùng deadline 10 giây?** File lớn có thể
+nhận lâu hơn; watchdog vẫn chặn body ngừng tiến triển. **Vì sao hai registry?** Giữ
+state machine download/cancel/resume ổn định, đổi lại GET job phải dispatch theo UUID.
+**Vì sao không có hai HTTP server?** Cả web và API dùng chung listener/cấu hình port.
 
 Bài tập an toàn: đổi thông báo khi File ID sai, thử chuỗi ngắn và chuỗi 64 ký tự hex; không thay giới hạn giao thức.
