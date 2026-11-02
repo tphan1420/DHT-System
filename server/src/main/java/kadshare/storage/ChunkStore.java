@@ -43,29 +43,33 @@ public final class ChunkStore {
             throw new IOException("Độ dài khai báo không khớp chunk trong Manifest");
         }
         Path target = chunkPath(manifest, index);
-        Path temporary = Files.createTempFile(temporaryDirectory, "chunk-", ".part");
-        Throwable failure = null;
         try {
-            try (OutputStream output = Files.newOutputStream(temporary)) {
-                copyExactly(input, output, expected);
-            }
-            if (!HashUtils.sha256(temporary).equals(manifest.chunkHashes().get(index))) {
-                throw new IOException("SHA-256 chunk không khớp Manifest");
-            }
-            Files.createDirectories(target.getParent());
-            boolean stored = publish(temporary, target);
-            if (!stored) readVerified(manifest, index);
-            return stored ? PutResult.STORED : PutResult.ALREADY_PRESENT;
-        } catch (IOException | RuntimeException | Error e) {
-            failure = e;
-            throw e;
-        } finally {
+            Path temporary = Files.createTempFile(temporaryDirectory, "chunk-", ".part");
+            Throwable failure = null;
             try {
-                Files.deleteIfExists(temporary);
-            } catch (IOException cleanupError) {
-                if (failure != null) failure.addSuppressed(cleanupError);
-                else throw cleanupError;
+                try (OutputStream output = Files.newOutputStream(temporary)) {
+                    copyExactly(input, output, expected);
+                }
+                if (!HashUtils.sha256(temporary).equals(manifest.chunkHashes().get(index))) {
+                    throw new IncomingChunkMismatchException("SHA-256 chunk không khớp Manifest");
+                }
+                Files.createDirectories(target.getParent());
+                boolean stored = publish(temporary, target);
+                if (!stored) readVerified(manifest, index);
+                return stored ? PutResult.STORED : PutResult.ALREADY_PRESENT;
+            } catch (IOException | RuntimeException | Error e) {
+                failure = e;
+                throw e;
+            } finally {
+                try {
+                    Files.deleteIfExists(temporary);
+                } catch (IOException cleanupError) {
+                    if (failure != null) failure.addSuppressed(cleanupError);
+                    else throw cleanupError;
+                }
             }
+        } catch (IOException exception) {
+            throw StorageFullException.translate(exception);
         }
     }
 
@@ -77,12 +81,24 @@ public final class ChunkStore {
             bytes = input.readNBytes(expected + 1);
         }
         if (bytes.length != expected) {
-            throw new IOException("Kích thước chunk trên đĩa không đúng Manifest");
+            throw new CorruptChunkException("Kích thước chunk trên đĩa không đúng Manifest");
         }
         if (!sha256(bytes).equals(manifest.chunkHashes().get(index))) {
-            throw new IOException("SHA-256 chunk trên đĩa không khớp Manifest");
+            throw new CorruptChunkException("SHA-256 chunk trên đĩa không khớp Manifest");
         }
         return bytes;
+    }
+
+    public static class CorruptChunkException extends IOException {
+        private CorruptChunkException(String message) {
+            super(message);
+        }
+    }
+
+    public static final class IncomingChunkMismatchException extends CorruptChunkException {
+        private IncomingChunkMismatchException(String message) {
+            super(message);
+        }
     }
 
     private Path chunkPath(Manifest manifest, int index) {

@@ -32,30 +32,34 @@ public final class ManifestStore {
         Objects.requireNonNull(manifest, "manifest");
         byte[] bytes = ManifestJsonCodec.encode(manifest);
         Path target = manifestPath(manifest.fileId());
-        Path temporary = Files.createTempFile(temporaryDirectory, "manifest-", ".part");
-        Throwable failure = null;
         try {
-            Files.write(temporary, bytes);
-            Files.createDirectories(target.getParent());
-            if (publish(temporary, target)) {
-                return PutResult.STORED;
-            }
-            Manifest existing = get(manifest.fileId());
-            return existing.sameContentMetadata(manifest)
-                    ? PutResult.ALREADY_PRESENT : PutResult.CONFLICT;
-        } catch (IOException | RuntimeException | Error exception) {
-            failure = exception;
-            throw exception;
-        } finally {
+            Path temporary = Files.createTempFile(temporaryDirectory, "manifest-", ".part");
+            Throwable failure = null;
             try {
-                Files.deleteIfExists(temporary);
-            } catch (IOException cleanupError) {
-                if (failure != null) {
-                    failure.addSuppressed(cleanupError);
-                } else {
-                    throw cleanupError;
+                Files.write(temporary, bytes);
+                Files.createDirectories(target.getParent());
+                if (publish(temporary, target)) {
+                    return PutResult.STORED;
+                }
+                Manifest existing = get(manifest.fileId());
+                return existing.sameContentMetadata(manifest)
+                        ? PutResult.ALREADY_PRESENT : PutResult.CONFLICT;
+            } catch (IOException | RuntimeException | Error exception) {
+                failure = exception;
+                throw exception;
+            } finally {
+                try {
+                    Files.deleteIfExists(temporary);
+                } catch (IOException cleanupError) {
+                    if (failure != null) {
+                        failure.addSuppressed(cleanupError);
+                    } else {
+                        throw cleanupError;
+                    }
                 }
             }
+        } catch (IOException exception) {
+            throw StorageFullException.translate(exception);
         }
     }
 

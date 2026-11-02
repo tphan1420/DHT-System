@@ -106,6 +106,25 @@ Manifest tối đa 524288 byte UTF-8 và có đúng sáu trường:
 
 ### 3.3 HTTP/JSON
 
+Metadata request tối đa 16 KiB. Handler HTTP có giới hạn 10 giây cho request điều khiển, sau đó đóng kết nối; job đã nhận vẫn chạy độc lập. Upload dùng giới hạn nhận body riêng, không áp dụng deadline điều khiển này.
+
+POST `/api/uploads` nhận byte gốc với Content-Length bắt buộc (0–1 GiB) và X-File-Name
+percent-encoded UTF-8, decode một lần; dấu `+` giữ nguyên. Node phải JOINED; chỉ trả
+202 sau khi staging nhận đủ body. Body không tiến triển trong TCP_READ_TIMEOUT_MS hoặc
+nhận quá 10 phút sẽ bị đóng; body dở không tạo tác vụ nền. Thiếu length trả 411,
+quá lớn 413, tên/body sai 400, chưa sẵn sàng/hết slot 503, đầy đĩa 507.
+
+GET `/api/jobs/{UUID}` trả cả upload và download theo `kind`. Upload có fileId null
+trước khi băm; state là QUEUED, PROCESSING, COMPLETE hoặc FAILED; tiến độ gồm fileSize,
+verifiedBytes, chunksDone, chunksTotal. localStored xác nhận bản local đã được commit;
+announceState là NOT_STARTED, PUBLISHED, PARTIAL, FAILED hoặc LOCAL_ONLY, kèm
+announceAttempted/announceSucceeded/announceError. COMPLETE không bảo đảm announce thành
+công. Replica chưa chạy có replicationState=NOT_STARTED, replicaTarget=3,
+replicaSucceeded=0 và replicaNodeIds rỗng. Upload không hỗ trợ cancel/resume, trả 409
+UNSUPPORTED_JOB_ACTION; download giữ state machine và cancel/resume riêng.
+
+GET `/api/files/{fileId}/content` chỉ xuất bản local đã sẵn sàng, xác minh hash trước header 200 và giữ lease đọc đến khi kết thúc. Response có Content-Length, Content-Disposition filename/filename* UTF-8; đọc từng chunk, không gom toàn file vào RAM. Thiếu file trả 404, chưa sẵn sàng/hỏng trả 409. Sau header 200, lỗi chỉ đóng stream. Chuẩn bị response giới hạn 10 giây; khi xuất không có deadline tổng, mỗi lần ghi chunk giới hạn 10 giây.
+
 Response lỗi có dạng thống nhất:
 
 ```json
@@ -220,10 +239,12 @@ provider được tạo từ `senderId`, IP của datagram nguồn và `tcpPort`
 | 5 | `INTERNAL_ERROR` | Lỗi I/O hoặc lỗi nội bộ |
 | 6 | `HASH_MISMATCH` | Hash chunk/toàn file không khớp |
 | 7 | `UNSUPPORTED_VERSION` | Version không hỗ trợ |
-| 8 | `STORAGE_FULL` | Hết quota/dung lượng |
+| 8 | `STORAGE_FULL` | Hết dung lượng đĩa; KDP STORE dùng mã này khi hết capacity provider records |
 | 9 | `CONFLICT` | Xung đột metadata hoặc trạng thái |
 
-Response lỗi nhị phân chỉ chứa một byte `status`, trừ khi bảng lệnh quy định khác. Header TCP sai magic, frame dở hoặc length vượt giới hạn làm connection bị đóng. Payload hợp lệ về framing nhưng sai schema nhận response lỗi tương ứng nếu server đã có đủ `reqId/type` để trả lời.
+Response lỗi nhị phân chỉ chứa một byte `status`, trừ khi bảng lệnh quy định khác. Header TCP sai magic, frame dở hoặc length sai giới hạn của lệnh làm connection bị đóng ngay, không chờ đọc hết body. Payload hợp lệ về framing nhưng sai schema nhận response lỗi tương ứng nếu server đã có đủ `reqId/type` để trả lời.
+
+Khi GET phát hiện dữ liệu thiếu/hỏng, file ngừng được phục vụ; GET_MANIFEST tiếp theo trả NOT_FOUND cho đến khi xác minh lại thành công. Hết dung lượng đĩa trả STORAGE_FULL; lỗi I/O khác trả INTERNAL_ERROR.
 
 ### 5.2 Mã HTTP chính
 
@@ -231,13 +252,14 @@ Response lỗi nhị phân chỉ chứa một byte `status`, trừ khi bảng l�
 |:----:|---------|
 | 200 / 202 / 204 | Đọc thành công / nhận job / xóa thành công |
 | 400 | ID, JSON, tên hoặc tham số sai |
+| 405 / 415 | Method không được hỗ trợ / Content-Type không phù hợp |
 | 404 | Job hoặc dữ liệu cục bộ không tồn tại |
 | 409 | Trạng thái xung đột hoặc file chưa sẵn sàng |
 | 411 | Upload thiếu `Content-Length` |
 | 413 | Vượt giới hạn file/body/metadata |
 | 500 | Lỗi nội bộ không phân loại được |
 | 503 | DHT chưa sẵn sàng hoặc hết slot nhận tác vụ |
-| 507 | Quota hoặc ổ đĩa không đủ |
+| 507 | Ổ đĩa không đủ dung lượng |
 
 Lỗi xảy ra sau khi HTTP đã trả `202` được ghi trong `JobView`; server không thể thay đổi status của response cũ.
 
@@ -337,7 +359,7 @@ sequenceDiagram
 | Chunk song song | 4/file, 8/node mặc định | Hạn chế băng thông/socket và vẫn có concurrency |
 | Retry chunk | Tối đa 3 attempt tính cả lần đầu | Đổi nguồn có giới hạn |
 | Provider TTL/republish | 86400 / 43200 giây mặc định | Record chết tự hết hạn; node sống làm mới |
-| Storage quota | 10 GiB mặc định, tính cả staging | Chống làm đầy đĩa |
+| Tổng dung lượng lưu trữ | Không đặt quota; phụ thuộc đĩa thực tế | Đầy đĩa trả STORAGE_FULL, không công nhận file dở |
 
 V1 không xác thực peer, không TLS, không chống Sybil/NAT hoặc xóa toàn mạng. Tên file và Manifest từ peer là dữ liệu không tin cậy. Không log nội dung file; log lỗi phải rate-limit. Không giữ lock trong lúc chờ network/disk I/O.
 

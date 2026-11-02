@@ -34,9 +34,14 @@ Không giữ lock, permit hoặc transaction trong lúc chờ socket, retry back
 | `UdpTransport`, `RpcDispatcher` | Package `protocol.udp`: nhận/gửi datagram, codec và điều phối request/response | Thành |
 | `RpcClient`, `RpcServer`, `RoutingTable`, `LookupEngine`, `ProviderStore` | Package `dht`: outbound blocking RPC, inbound DHT request, routing và provider TTL | Thành |
 | `TcpServer`, `ChunkClient` | KTP/TCP, framing, `GET`/`PUT`/`COMMIT`, giới hạn inbound | Hải |
-| `ChunkStore`, `ManifestStore` | Staging, quota, ghi an toàn, recovery, xác minh hash | Hải |
+| `ChunkStore`, `ManifestStore` | Staging, xử lý đầy đĩa, ghi an toàn, recovery, xác minh hash | Hải |
 | `Downloader`, `DownloadScheduler`, `Replicator` | Chọn provider, retry, hủy/resume và tạo replica | Hải phối hợp Thành |
 | `ApiServer`, Web UI | HTTP API, job view, upload/download/export | Hải |
+
+`ApiServer` dùng một HTTP listener cho static web và API. Download chạy qua `JobRegistry`;
+`UploadApiHandler` sở hữu staging/registry upload và gọi `UploadService → storage →
+ProviderPublisher → DHT`. GET job tra cứu hai registry theo UUID. Hai loại tác vụ dùng
+chung storage và DHT của `NodeMain`; chỉ file đã xác minh đầy đủ mới được announce.
 
 ```mermaid
 flowchart TD
@@ -57,9 +62,18 @@ flowchart TD
 | Provider records và capacity | UDP handlers, TTL cleanup, republish | Khóa ngắn khi kiểm tra giới hạn/cập nhật; expiration theo TTL |
 | Pending UDP RPC | dispatcher response task, RPC caller, shutdown | Concurrent map; kiểm tra trước khi xóa entry có điều kiện; `finally` cleanup |
 | Manifest/chunk và staging | TCP handlers, upload/download, recovery | File tạm riêng; khóa ngắn theo file khi chốt ghi; hash trước khi công bố |
-| Storage quota | mọi luồng ghi | Reserve/release nguyên tử, tính cả staging/temp |
 | Download jobs | API, scheduler, worker, cancel/resume | Chuyển state đồng bộ; generation ID và cờ hủy |
+| Upload jobs | HTTP handler, worker upload | Monitor ngắn cho registry/counter, snapshot đồng bộ riêng; không giữ khóa khi I/O |
 | Provider in-flight count | downloader workers | Chọn nguồn và tăng count trong cùng vùng đồng bộ; giảm trong `finally` |
+
+Không giới hạn tổng dung lượng bằng quota; ghi lỗi phải dọn dữ liệu tạm và không công nhận file hoàn tất. Mỗi node dùng thư mục dữ liệu riêng.
+
+Upload đang nhận/xử lý giới hạn bởi MAX_INBOUND_TRANSFERS; registry giữ tối đa 1024 job
+trong RAM. Handler nhận body có watchdog riêng, độc lập deadline request điều khiển.
+Shutdown dừng HTTP và dọn worker upload/download trước khi đóng DHT. Job chưa bền vững
+qua restart; crash có thể để lại staging, không coi staging là file sẵn sàng.
+
+Download ưu tiên xác minh dữ liệu local, chỉ tìm peer khi thiếu dữ liệu. Timeout và giới hạn kết nối lấy từ biến môi trường.
 
 Lock lồng nhau được tránh; nếu bắt buộc thì dùng một thứ tự cố định. Hủy hoặc thất bại sẽ ngừng cấp việc mới, đóng socket của worker, chờ dọn dẹp rồi mới resume/xóa. Worker hoàn thành muộn phải kiểm tra generation trước khi ghi trạng thái hoặc announce.
 
