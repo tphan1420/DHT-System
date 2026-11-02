@@ -1,29 +1,12 @@
-# ============================================================
-# Server Dockerfile — Network Programming Assignment
-# ============================================================
-# Replace this template with your actual build instructions.
-# Examples for common languages are in GETTING_STARTED.md
-# ============================================================
-
-FROM ubuntu:22.04
-
+FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /app
-
-# TODO: Install dependencies for your chosen language
-# Java:   apt-get install -y default-jdk
-# Python: apt-get install -y python3
-# C:      apt-get install -y gcc
-
+COPY pom.xml ./
 COPY src/ ./src/
+RUN mvn -B -DskipTests package dependency:copy-dependencies -DincludeScope=runtime
 
-# TODO: Build step (if needed)
-# Java:   javac src/*.java
-# C:      gcc -o server src/server.c -lpthread
-
-EXPOSE 5000
-
-# TODO: Run command
-# Java:   CMD ["java", "-cp", "src", "Server"]
-# Python: CMD ["python3", "src/server.py"]
-# C:      CMD ["./server"]
-CMD ["echo", "Replace this CMD with your server start command"]
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+COPY --from=build /app/target/classes ./classes
+COPY --from=build /app/target/dependency ./lib
+EXPOSE 4000/udp 4001/tcp 8080/tcp
+ENTRYPOINT ["java", "-cp", "classes:lib/*", "kadshare.app.NodeMain"]

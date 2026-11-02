@@ -1,6 +1,9 @@
 package kadshare.app;
 
 import kadshare.config.NodeConfig;
+import kadshare.api.ApiServer;
+import kadshare.transfer.UploadService;
+import kadshare.transfer.ProviderPublisher;
 import kadshare.dht.DhtNode;
 import kadshare.dht.LookupEngine;
 import kadshare.dht.RpcClient;
@@ -32,11 +35,13 @@ public final class NodeMain {
         }
         FileCommitService fileCommitService;
         TcpServer tcpServer;
+        UploadService uploads;
         try {
             ManifestStore manifests = new ManifestStore(config.dataDirectory());
             ChunkStore chunks = new ChunkStore(config.dataDirectory());
             fileCommitService = recoverStorage(config.dataDirectory(), manifests, chunks);
             tcpServer = new TcpServer(config, manifests, chunks, fileCommitService);
+            uploads = new UploadService(manifests, chunks, fileCommitService);
         } catch (IOException exception) {
             throw new IllegalStateException("Could not recover local storage", exception);
         }
@@ -47,11 +52,25 @@ public final class NodeMain {
         routingTable.enableProbing(rpcClient);
         LookupEngine lookup = new LookupEngine(config, nodeId, routingTable, rpcClient);
         DhtNode dhtNode = new DhtNode(config, nodeId, routingTable, rpcClient, lookup);
+        ApiServer apiServer;
+        try {
+            apiServer = new ApiServer(config, uploads,
+                    new ProviderPublisher(config, lookup, rpcClient, fileCommitService),
+                    () -> dhtNode.state() == DhtNode.State.JOINED);
+        } catch (IOException exception) {
+            tcpServer.close();
+            routingTable.close();
+            rpcClient.close();
+            transport.close();
+            throw new IllegalStateException("Could not bind HTTP listener", exception);
+        }
 
         try {
             transport.start();
             tcpServer.start();
+            apiServer.start();
         } catch (IOException exception) {
+            apiServer.close();
             tcpServer.close();
             routingTable.close();
             rpcClient.close();
@@ -64,6 +83,7 @@ public final class NodeMain {
 
         Runtime.getRuntime().addShutdownHook(
                 new Thread(() -> {
+                    apiServer.close();
                     tcpServer.close();
                     dhtNode.close();
                     routingTable.close();
@@ -77,6 +97,7 @@ public final class NodeMain {
 
         System.out.println("Listening on TCP "
                 + config.bindAddress() + ":" + config.tcpPort());
+        System.out.println("Listening on HTTP " + config.httpBindAddress() + ":" + config.httpPort());
 
         try {
             dhtNode.start();
@@ -84,6 +105,7 @@ public final class NodeMain {
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
         } finally {
+            apiServer.close();
             tcpServer.close();
             dhtNode.close();
             routingTable.close();

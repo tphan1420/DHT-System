@@ -53,6 +53,9 @@ public final class ManifestBuilder {
             byte[] buffer = new byte[8192];
             int firstByte;
             while ((firstByte = input.read()) != -1) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new java.io.InterruptedIOException("Manifest build stopped");
+                }
                 if (totalBytes >= Manifest.MAX_FILE_SIZE) {
                     throw new IOException("Nguồn đã tăng vượt giới hạn 1 GiB trong lúc đọc");
                 }

@@ -10,6 +10,10 @@ public final class StorageFullException extends IOException {
         super("Storage device is full", cause);
     }
 
+    public static boolean isStorageFull(IOException error) {
+        return translate(error) instanceof StorageFullException;
+    }
+
     static IOException translate(IOException error) {
         if (error instanceof StorageFullException) return error;
         String message = error instanceof FileSystemException filesystem
