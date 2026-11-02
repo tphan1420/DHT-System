@@ -298,6 +298,8 @@ let leaving = false;
 function errorText(code) {
   const messages = {
     NO_PROVIDER: "Chưa tìm thấy nguồn cung cấp file. Bạn có thể thử tiếp tục sau.",
+    RECOVERED_DOWNLOAD: "Node đã khởi động lại. Bấm Tiếp tục tải khi bạn sẵn sàng.",
+    PREVIOUS_FAILURE: "Lượt tải trước đã thất bại; chi tiết lỗi không được giữ sau restart.",
     DHT_UNAVAILABLE: "Node chưa sẵn sàng tìm nguồn trên mạng. Hãy thử lại sau.",
     STORAGE_FULL: "Ổ đĩa của node không còn đủ dung lượng.",
     FILE_BUSY: "File đang được sử dụng. Hãy thử lại sau.",

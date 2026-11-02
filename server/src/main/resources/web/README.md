@@ -20,7 +20,7 @@ Server này chỉ phục vụ file tĩnh, không phải HTTP API của node Java
 - Chọn hoặc kéo thả file, hiển thị tên/kích thước thật và bỏ chọn; giới hạn 1 GiB/file.
 - Kiểm tra File ID 64 ký tự hex thường, chỉ kiểm cú pháp, không xác nhận file tồn tại.
 - Phần download gọi HTTP API thật để tạo và theo dõi job, hủy/resume và xuất bản đã xác minh.
-- Mục Tác vụ hiển thị snapshot từ node, không mô phỏng tiến độ. Trình duyệt giữ tối đa 50 Job ID để tra cứu lại sau reload; lịch sử server chưa bền vững qua restart.
+- Mục Tác vụ hiển thị snapshot từ node, không mô phỏng tiến độ. Trình duyệt giữ tối đa 50 Job ID để tra cứu lại sau reload; node lưu metadata job download để phục hồi cùng Job ID sau restart. Lượt dở chờ người dùng tiếp tục, không tự tải ngầm.
 - Upload gửi byte gốc qua POST /api/uploads với tên percent-encoded và theo dõi GET job;
   hiển thị File ID, lưu local và kết quả DHT riêng. Reload bỏ danh sách upload đang theo dõi,
   không hủy job trên node. Danh sách download giữ tối đa 50 UUID trong localStorage.

@@ -54,6 +54,10 @@ class ApiServerTest {
         }
 
         Node(int timeoutMillis) throws Exception {
+            this(timeoutMillis, false);
+        }
+
+        Node(int timeoutMillis, boolean persistent) throws Exception {
             int port;
             try (DatagramSocket socket = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
                 port = socket.getLocalPort();
@@ -63,10 +67,15 @@ class ApiServerTest {
             udp = new UdpTransport(config, id, routing, providers);
             rpc = new RpcClient(config, id, udp);
             udp.setResponseHandler(rpc);
-            udp.start();
-            jobs = new JobRegistry(new DhtDownloader(id, providers,
+            var downloader = new DhtDownloader(id, providers,
                     new LookupEngine(config, id, routing, rpc),
-                    new Downloader(manifests, chunks, commits, new ChunkClient()), commits));
+                    new Downloader(manifests, chunks, commits, new ChunkClient()), commits);
+            jobs = persistent ? new JobRegistry(downloader, new DownloadJobStore(temporary)) : new JobRegistry(downloader);
+            if (persistent) {
+                new FileRecovery(temporary, commits).recover();
+                jobs.recover(manifests, chunks, commits);
+            }
+            udp.start();
             api = new ApiServer(new InetSocketAddress("127.0.0.1", 0), jobs, commits, ready::get, timeoutMillis);
             api.start();
         }
@@ -269,6 +278,33 @@ class ApiServerTest {
             assertEquals("LOCAL_DATA_INVALID", field(invalid.body(), "error"));
             assertFalse(node.commits.isVerifiedComplete(manifest.fileId()));
             assertFalse(node.commits.hasActiveReaders(manifest.fileId()));
+        }
+    }
+
+    @Test
+    void sameJobUrlSurvivesRestartAndResumeNeedsExplicitPost() throws Exception {
+        String oldId;
+        try (Node first = new Node(10_000, true)) {
+            first.ready.set(true);
+            var response = first.download(new FileId("a".repeat(64)));
+            assertEquals(202, response.statusCode());
+            oldId = field(response.body(), "jobId");
+            first.awaitState(oldId, "FAILED");
+        }
+        try (Node reopened = new Node(10_000, true)) {
+            var restored = reopened.request("GET", "/api/jobs/" + oldId, null, null);
+            assertEquals(200, restored.statusCode());
+            assertEquals(oldId, field(restored.body(), "jobId"));
+            assertEquals("WAITING_USER", field(restored.body(), "state"));
+            assertEquals("0", field(restored.body(), "verifiedBytes"));
+            assertEquals(503, reopened.request("POST", "/api/jobs/" + oldId + "/resume", null, null).statusCode());
+            reopened.ready.set(true);
+            var resumed = reopened.request("POST", "/api/jobs/" + oldId + "/resume", null, null);
+            assertEquals(202, resumed.statusCode());
+            String next = field(resumed.body(), "jobId");
+            assertNotEquals(oldId, next);
+            reopened.awaitState(next, "FAILED");
+            assertEquals("WAITING_USER", field(reopened.request("GET", "/api/jobs/" + oldId, null, null).body(), "state"));
         }
     }
 
