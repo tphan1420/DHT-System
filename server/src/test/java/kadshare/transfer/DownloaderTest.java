@@ -53,7 +53,7 @@ class DownloaderTest {
         ChunkStore chunks = new ChunkStore(root);
         FileCommitService commits = new FileCommitService(manifests, chunks, new FileStateStore(root));
         return new Store(root, manifests, chunks, commits,
-                new Downloader(manifests, chunks, commits, new ChunkClient()));
+                new Downloader(manifests, chunks, commits, new ChunkClient(), new DownloadScheduler(1, 8)));
     }
 
     private Manifest prepare(Store source, byte[] bytes) throws Exception {
