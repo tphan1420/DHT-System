@@ -42,9 +42,9 @@ public final class FileCommitService {
 
         try {
             Manifest manifest = manifestStore.get(fileId);
-            fileStateStore.write(fileId, FileStateStore.State.INCOMPLETE);
+            persistState(fileId, FileStateStore.State.INCOMPLETE);
             FileVerifier.verify(manifest, chunkStore);
-            fileStateStore.write(fileId, FileStateStore.State.VERIFIED_COMPLETE);
+            persistState(fileId, FileStateStore.State.VERIFIED_COMPLETE);
             synchronized (stateLock) {
                 verifiedComplete.add(fileId);
             }
@@ -53,6 +53,14 @@ public final class FileCommitService {
             synchronized (stateLock) {
                 committing.remove(fileId);
             }
+        }
+    }
+
+    private void persistState(FileId fileId, FileStateStore.State state) throws IOException {
+        try {
+            fileStateStore.write(fileId, state);
+        } catch (IOException exception) {
+            throw new IOException("Could not persist file state", exception);
         }
     }
 

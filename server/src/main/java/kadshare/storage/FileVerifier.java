@@ -30,7 +30,14 @@ public final class FileVerifier {
 
         String actualHash = HexFormat.of().formatHex(wholeDigest.digest());
         if (!actualHash.equals(manifest.fileId().hex())) {
-            throw new IOException("SHA-256 toàn file không khớp File ID");
+            throw new FileHashMismatchException("SHA-256 toàn file không khớp File ID");
         }
     }
+
+    public static final class FileHashMismatchException extends IOException {
+        private FileHashMismatchException(String message) {
+            super(message);
+        }
+    }
+
 }
