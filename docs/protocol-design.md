@@ -181,9 +181,9 @@ kể cả khi count bằng 0. `count` tối đa `min(k, 30)`.
 `STORE` lấy IP từ datagram nguồn và chỉ cho sender tự công bố. Provider record có TTL, được republish và chỉ được tạo sau khi node giữ bản đầy đủ đã xác minh.
 
 Node giữ file đã xác minh tự STORE tới tối đa k peer gần key và lưu record chính mình cục bộ.
-Republish mặc định 43200 giây (`PROVIDER_REPUBLISH_SEC`, phải nhỏ hơn TTL); nếu peer cấp TTL
-ngắn hơn, hẹn lại không muộn hơn nửa TTL được cấp. Dữ liệu dở/hỏng không được republish;
-ngừng republish không xóa record từ xa ngay, chúng tự hết TTL. Không thay đổi wire format.
+Republish dùng chu kỳ chung `PROVIDER_REPUBLISH_SEC` (mặc định 43200 giây, nhỏ hơn TTL local).
+Chu kỳ cần đủ ngắn so với TTL peer cấp để tránh record hết hạn giữa các lượt.
+File không còn hợp lệ thì ngừng gia hạn; record từ xa tự hết TTL.
 
 Chi tiết wire format của `STORE`: request là `key(32) + tcpPort(2) + requestedTtlSeconds(4)`;
 TTL là số nguyên unsigned big-endian và phải lớn hơn 0. Node nhận chỉ tự công bố cho sender:

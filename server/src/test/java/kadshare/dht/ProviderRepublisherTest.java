@@ -4,6 +4,7 @@ import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -15,9 +16,17 @@ import java.util.function.BooleanSupplier;
 import kadshare.config.NodeConfig;
 import kadshare.model.FileId;
 import kadshare.model.NodeId;
+import kadshare.model.Manifest;
+import kadshare.storage.ChunkStore;
+import kadshare.storage.FileCommitService;
+import kadshare.storage.FileRecovery;
+import kadshare.storage.FileStateStore;
+import kadshare.storage.ManifestBuilder;
+import kadshare.storage.ManifestStore;
 import kadshare.protocol.udp.UdpTransport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Timeout(12)
@@ -26,8 +35,66 @@ class ProviderRepublisherTest {
     private static final NodeId KEY = new NodeId(FILE.toBytes());
 
     @Test
+    void publishesRecoveredAndNewCommitsButExcludesIncompleteAndInvalidatedFiles(@TempDir Path data)
+            throws Exception {
+        ManifestStore manifests = new ManifestStore(data);
+        ChunkStore chunks = new ChunkStore(data);
+        Manifest recovered = prepare(data, manifests, chunks, new byte[] {1, 2, 3}, true);
+        Manifest incomplete = prepare(data, manifests, chunks, new byte[] {4, 5, 6}, false);
+        FileCommitService commits = new FileCommitService(manifests, chunks, new FileStateStore(data));
+        FileRecovery.Report report = new FileRecovery(data, commits).recover();
+        assertEquals(java.util.List.of(recovered.fileId()), report.verifiedFiles());
+        assertEquals(Set.of(recovered.fileId()), commits.verifiedCompleteKeys());
+        NodeId recoveredKey = new NodeId(recovered.fileId().toBytes());
+        NodeId incompleteKey = new NodeId(incomplete.fileId().toBytes());
+
+        try (Node publisher = new Node(10, 1, 200); Node remote = new Node(2, 1, 200)) {
+            publisher.routing.observe(remote.contact());
+            AtomicInteger snapshots = new AtomicInteger();
+            try (ProviderRepublisher job = publisher.job(() -> {
+                snapshots.incrementAndGet();
+                return commits.verifiedCompleteKeys();
+            })) {
+                job.start(() -> true);
+                await(() -> !remote.providers.find(recoveredKey, 20).isEmpty());
+                Manifest added = prepare(data, manifests, chunks, new byte[] {7, 8, 9}, true);
+                NodeId addedKey = new NodeId(added.fileId().toBytes());
+                int before = snapshots.get();
+                await(() -> snapshots.get() > before + 2);
+                assertTrue(remote.providers.find(incompleteKey, 20).isEmpty());
+                assertTrue(remote.providers.find(addedKey, 20).isEmpty());
+
+                commits.commit(added.fileId());
+                await(() -> !remote.providers.find(addedKey, 20).isEmpty());
+                commits.invalidate(recovered.fileId());
+                await(() -> publisher.providers.find(recoveredKey, 20).isEmpty());
+                await(() -> remote.providers.find(recoveredKey, 20).isEmpty());
+                assertFalse(remote.providers.find(addedKey, 20).isEmpty());
+                assertTrue(remote.providers.find(incompleteKey, 20).isEmpty());
+            }
+            assertEquals(0, publisher.rpc.pendingRpcCount());
+        }
+    }
+
+    private static Manifest prepare(Path data, ManifestStore manifests, ChunkStore chunks,
+                                    byte[] bytes, boolean complete) throws Exception {
+        Path source = Files.createTempFile(data, "source-", ".bin");
+        Files.write(source, bytes);
+        var built = ManifestBuilder.build(source, data.resolve("staging-" + source.getFileName()));
+        manifests.put(built.manifest());
+        if (complete) {
+            for (int index = 0; index < built.manifest().chunkCount(); index++) {
+                try (var input = Files.newInputStream(built.chunks().get(index))) {
+                    chunks.put(built.manifest(), index, input, built.manifest().expectedChunkSize(index));
+                }
+            }
+        }
+        return built.manifest();
+    }
+
+    @Test
     void announcesVerifiedFileLocallyAndOverUdpWithoutAnnouncingOtherKeys() throws Exception {
-        try (Node publisher = new Node(10, 5, 200); Node remote = new Node(10, 5, 200)) {
+        try (Node publisher = new Node(10, 1, 200); Node remote = new Node(10, 1, 200)) {
             publisher.routing.observe(remote.contact());
             publisher.keys.add(FILE);
             try (ProviderRepublisher job = publisher.job(publisher.keys::streamSet)) {
@@ -45,15 +112,55 @@ class ProviderRepublisherTest {
     }
 
     @Test
-    void renewsBeforeShorterRemoteTtlRatherThanWaitingConfiguredInterval() throws Exception {
-        try (Node publisher = new Node(10, 5, 200); Node remote = new Node(2, 1, 200)) {
+    void renewsAllFilesEachConfiguredCycle() throws Exception {
+        try (Node publisher = new Node(10, 1, 200); Node remote = new Node(2, 1, 200)) {
+            publisher.routing.observe(remote.contact());
+            publisher.keys.add(FILE);
+            FileId second = new FileId("1".repeat(64));
+            NodeId secondKey = new NodeId(second.toBytes());
+            publisher.keys.add(second);
+            try (ProviderRepublisher job = publisher.job(publisher.keys::streamSet)) {
+                job.start(() -> true);
+                await(() -> !remote.providers.find(KEY, 20).isEmpty()
+                        && !remote.providers.find(secondKey, 20).isEmpty());
+                Thread.sleep(2300);
+                assertFalse(remote.providers.find(KEY, 20).isEmpty(), "The first granted TTL has expired");
+                assertFalse(remote.providers.find(secondKey, 20).isEmpty());
+            }
+        }
+    }
+
+    @Test
+    void shorterRemoteTtlDoesNotChangeCommonCycle() throws Exception {
+        try (Node publisher = new Node(10, 4, 200); Node remote = new Node(2, 1, 200)) {
             publisher.routing.observe(remote.contact());
             publisher.keys.add(FILE);
             try (ProviderRepublisher job = publisher.job(publisher.keys::streamSet)) {
                 job.start(() -> true);
                 await(() -> !remote.providers.find(KEY, 20).isEmpty());
                 Thread.sleep(2300);
-                assertFalse(remote.providers.find(KEY, 20).isEmpty(), "The first granted TTL has expired");
+                assertTrue(remote.providers.find(KEY, 20).isEmpty(),
+                        "A shorter granted TTL must not trigger an earlier round");
+                await(() -> !remote.providers.find(KEY, 20).isEmpty());
+            }
+        }
+    }
+
+    @Test
+    void waitsBeforeFirstSnapshotAndShutdownInterruptsSleep() throws Exception {
+        try (Node publisher = new Node(10, 1, 200)) {
+            java.util.concurrent.atomic.AtomicLong firstSnapshot = new java.util.concurrent.atomic.AtomicLong();
+            long started = System.nanoTime();
+            try (ProviderRepublisher job = publisher.job(() -> {
+                firstSnapshot.compareAndSet(0, System.nanoTime());
+                return Set.of();
+            })) {
+                job.start(() -> true);
+                await(() -> firstSnapshot.get() != 0);
+                assertTrue(firstSnapshot.get() - started >= TimeUnit.SECONDS.toNanos(1),
+                        "Even the first round must wait the configured interval");
+                assertTimeoutPreemptively(Duration.ofSeconds(2), job::close);
+                assertEquals(0, publisher.rpc.pendingRpcCount());
             }
         }
     }
@@ -61,8 +168,8 @@ class ProviderRepublisherTest {
     @Test
     void fullPeerDoesNotBlockHealthyPeerAndNextRoundCanRecover() throws Exception {
         try (Node publisher = new Node(4, 1, 200);
-             Node full = new Node(10, 5, 200);
-             Node healthy = new Node(10, 5, 200)) {
+             Node full = new Node(10, 1, 200);
+             Node healthy = new Node(10, 1, 200)) {
             ProviderEntry removable = new ProviderEntry(NodeId.random(), full.address, 4001);
             full.providers.publish(KEY, removable);
             for (int index = 1; index < ProviderStore.MAX_PROVIDERS_PER_KEY; index++) {
@@ -85,7 +192,7 @@ class ProviderRepublisherTest {
 
     @Test
     void removingVerifiedKeyStopsRenewalAndRemovesOnlyOwnLocalRecord() throws Exception {
-        try (Node publisher = new Node(10, 5, 200); Node remote = new Node(2, 1, 200)) {
+        try (Node publisher = new Node(10, 1, 200); Node remote = new Node(2, 1, 200)) {
             publisher.routing.observe(remote.contact());
             publisher.keys.add(FILE);
             try (ProviderRepublisher job = publisher.job(publisher.keys::streamSet)) {
@@ -101,8 +208,8 @@ class ProviderRepublisherTest {
     }
 
     @Test
-    void disconnectedNodeWaitsThenPublishesAsSoonAsJoined() throws Exception {
-        try (Node publisher = new Node(10, 5, 200)) {
+    void disconnectedNodePublishesOnNextCycleAfterJoining() throws Exception {
+        try (Node publisher = new Node(10, 1, 200)) {
             AtomicBoolean joined = new AtomicBoolean();
             AtomicInteger snapshots = new AtomicInteger();
             publisher.keys.add(FILE);
@@ -121,7 +228,7 @@ class ProviderRepublisherTest {
 
     @Test
     void emptySourceNeverAdvertisesOrSendsRpc() throws Exception {
-        try (Node publisher = new Node(10, 5, 200); Node remote = new Node(10, 5, 200)) {
+        try (Node publisher = new Node(10, 1, 200); Node remote = new Node(10, 1, 200)) {
             publisher.routing.observe(remote.contact());
             AtomicInteger snapshots = new AtomicInteger();
             try (ProviderRepublisher job = publisher.job(() -> {
@@ -138,7 +245,7 @@ class ProviderRepublisherTest {
 
     @Test
     void sourceFailureDoesNotKillWorkerAndLifecycleCannotRestart() throws Exception {
-        try (Node publisher = new Node(10, 5, 200)) {
+        try (Node publisher = new Node(10, 1, 200)) {
             AtomicBoolean fail = new AtomicBoolean(true);
             ProviderRepublisher job = publisher.job(() -> {
                 if (fail.getAndSet(false)) {
@@ -157,7 +264,7 @@ class ProviderRepublisherTest {
 
     @Test
     void dhtShutdownInterruptsRepublishLookupAndCleansPendingRpc() throws Exception {
-        try (Node publisher = new Node(10, 5, 60_000);
+        try (Node publisher = new Node(10, 1, 60_000);
              DatagramSocket silent = new DatagramSocket(0, publisher.address)) {
             publisher.routing.observe(new Contact(NodeId.random(), publisher.address, silent.getLocalPort()));
             publisher.keys.add(FILE);

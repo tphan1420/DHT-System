@@ -79,11 +79,10 @@ Lock lồng nhau được tránh; nếu bắt buộc thì dùng một thứ tự
 
 ## 4. Connection Lifecycle
 
-Republish dùng một virtual thread, chỉ chạy khi JOINED: lấy snapshot `LocalKeySource`,
-lưu provider cục bộ, lookup rồi STORE tới tối đa k peer; lịch theo TTL thực được cấp.
-Nguồn key chỉ gồm file đã xác minh; bỏ key thì ngừng gia hạn, xóa record cục bộ.
-Worker không giữ khóa khi chờ mạng, cleanup record hết hạn mỗi 5 phút và dừng trước RPC/UDP.
-Hiện `NodeMain` dùng nguồn key rỗng, chờ tích hợp storage/COMMIT_FILE; chưa công bố file thật.
+Republish dùng một virtual thread theo chu kỳ chung: khi JOINED, node lookup và gửi
+STORE cho các file local đã xác minh tới tối đa k peer gần key. Provider record chỉ lưu
+trong RAM và tự hết TTL nếu không được gia hạn. Worker không giữ khóa khi chờ mạng
+và được dừng trước RPC/UDP khi shutdown.
 
 KDP/UDP là RPC stateless: datagram sai bị bỏ; response chỉ ghép khi đúng `rpcId`, endpoint, sender và type. Timeout sau 2 giây, retry tối đa một lần; lỗi một RPC không xóa peer ngay.
 

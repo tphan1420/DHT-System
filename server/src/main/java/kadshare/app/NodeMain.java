@@ -28,7 +28,6 @@ import java.net.InetAddress;
 import java.net.Inet4Address;
 import java.net.UnknownHostException;
 import java.time.Duration;
-import java.util.Set;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
@@ -65,9 +64,8 @@ public final class NodeMain {
         transport.setResponseHandler(rpcClient);
         routingTable.enableProbing(rpcClient);
         LookupEngine lookup = new LookupEngine(config, nodeId, routingTable, rpcClient);
-        // Storage/COMMIT_FILE will supply verified keys; never advertise files from staging.
         ProviderRepublisher republisher = new ProviderRepublisher(
-                config, Set::of, providers, localProvider, lookup, rpcClient);
+                config, fileCommitService::verifiedCompleteKeys, providers, localProvider, lookup, rpcClient);
         DhtNode dhtNode = new DhtNode(config, nodeId, routingTable, rpcClient, lookup, republisher);
 
         Downloader downloader = new Downloader(manifests, chunks, fileCommitService, new ChunkClient(config));
