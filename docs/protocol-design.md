@@ -258,6 +258,8 @@ Khi GET phát hiện dữ liệu thiếu/hỏng, file ngừng được phục v�
 
 Lỗi xảy ra sau khi HTTP đã trả `202` được ghi trong `JobView`; server không thể thay đổi status của response cũ.
 
+Download job mới được ghi metadata vào `NODE_DATA_DIR/jobs/downloads` trước khi nhận tác vụ. Sau restart, node giữ Job ID và kiểm lại dữ liệu local; lượt chưa hoàn tất chuyển sang `WAITING_USER`, không tự gọi mạng. `POST /api/jobs/{jobId}/resume` nhận cả `WAITING_USER` và tạo lượt mới có Job ID/generation riêng, giữ chunk đã xác minh. Dữ liệu hỏng bị chặn resume thông thường. Chỉ job đã có metadata mới khôi phục được; upload job vẫn ở RAM. Ghi metadata không cam kết bền vững khi mất điện.
+
 ---
 
 ## 6. Sequence Diagrams

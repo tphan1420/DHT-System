@@ -17,6 +17,7 @@ import kadshare.model.NodeId;
 import kadshare.protocol.udp.UdpTransport;
 import kadshare.protocol.tcp.TcpServer;
 import kadshare.storage.ChunkStore;
+import kadshare.storage.DownloadJobStore;
 import kadshare.storage.FileCommitService;
 import kadshare.storage.FileRecovery;
 import kadshare.storage.FileStateStore;
@@ -42,10 +43,12 @@ public final class NodeMain {
         FileCommitService fileCommitService;
         ManifestStore manifests;
         ChunkStore chunks;
+        DownloadJobStore jobStore;
         TcpServer tcpServer;
         try {
             manifests = new ManifestStore(config.dataDirectory());
             chunks = new ChunkStore(config.dataDirectory());
+            jobStore = new DownloadJobStore(config.dataDirectory());
             fileCommitService = recoverStorage(config.dataDirectory(), manifests, chunks);
             tcpServer = new TcpServer(config, manifests, chunks, fileCommitService);
         } catch (IOException exception) {
@@ -61,13 +64,16 @@ public final class NodeMain {
         DhtNode dhtNode = new DhtNode(config, nodeId, routingTable, rpcClient, lookup);
 
         Downloader downloader = new Downloader(manifests, chunks, fileCommitService, new ChunkClient(config));
-        JobRegistry jobs = new JobRegistry(new DhtDownloader(nodeId, providers, lookup, downloader, fileCommitService));
+        JobRegistry jobs = new JobRegistry(new DhtDownloader(nodeId, providers, lookup, downloader, fileCommitService), jobStore);
         ApiServer api = new ApiServer(config, jobs, fileCommitService,
                 () -> dhtNode.state() == DhtNode.State.JOINED,
                 new UploadService(manifests, chunks, fileCommitService),
                 new ProviderPublisher(config, lookup, rpcClient, fileCommitService));
 
         try {
+            JobRegistry.RecoveryReport recoveredJobs = jobs.recover(manifests, chunks, fileCommitService);
+            System.out.println("Download jobs recovered: " + recoveredJobs.restoredJobs()
+                    + ", ignored metadata: " + recoveredJobs.ignoredFiles().size());
             transport.start();
             tcpServer.start();
             api.start();

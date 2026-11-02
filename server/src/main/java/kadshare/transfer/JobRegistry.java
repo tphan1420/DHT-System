@@ -4,6 +4,15 @@ import kadshare.model.FileId;
 import kadshare.model.Manifest;
 import kadshare.storage.FileVerifier;
 import kadshare.storage.StorageFullException;
+import kadshare.storage.DownloadJobStore;
+import kadshare.storage.ManifestStore;
+import kadshare.storage.ChunkStore;
+import kadshare.storage.FileCommitService;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 
 import java.io.InterruptedIOException;
 import java.time.Instant;
@@ -20,33 +29,47 @@ import java.util.function.Consumer;
 
 public final class JobRegistry implements AutoCloseable {
     private final DownloadOperation download;
+    private final DownloadJobStore store;
     private final Object lock = new Object();
     private final Map<UUID, Job> jobs = new HashMap<>();
     private final Map<FileId, Job> downloads = new HashMap<>();
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private boolean closed;
+    private boolean recovering;
+    private boolean recoveryCompleted;
 
     public JobRegistry(DhtDownloader downloader) {
+        this(downloader, null);
+    }
+
+    public JobRegistry(DhtDownloader downloader, DownloadJobStore store) {
         Objects.requireNonNull(downloader, "downloader");
         download = downloader::download;
+        this.store = store;
+        recoveryCompleted = store == null;
     }
 
     JobRegistry(DownloadOperation download) {
+        this(download, null);
+    }
+
+    JobRegistry(DownloadOperation download, DownloadJobStore store) {
         this.download = Objects.requireNonNull(download, "download");
+        this.store = store;
+        recoveryCompleted = store == null;
     }
 
     public Snapshot startDownload(FileId fileId) {
         Objects.requireNonNull(fileId, "fileId");
+        Job job;
+        boolean created;
         synchronized (lock) {
-            if (closed) {
-                throw new IllegalStateException("Job registry is closed");
-            }
-            Job existing = downloads.get(fileId);
-            if (existing != null) {
-                return existing.snapshot;
-            }
-            return submit(fileId, null);
+            requireOpen();
+            job = downloads.get(fileId);
+            created = job == null;
+            if (created) job = reserve(fileId, null);
         }
+        return created ? admit(job, null, true) : awaitExisting(job);
     }
 
     public Snapshot requestDownload(FileId fileId, Manifest verifiedLocal) {
@@ -54,30 +77,26 @@ public final class JobRegistry implements AutoCloseable {
         if (verifiedLocal != null && !fileId.equals(verifiedLocal.fileId())) {
             throw new IllegalArgumentException("Verified result has a different File ID");
         }
+        Job previous;
+        Job job;
         synchronized (lock) {
-            if (closed) {
-                throw new IllegalStateException("Job registry is closed");
+            requireOpen();
+            previous = downloads.get(fileId);
+            if (previous != null && (!previous.snapshot.state().terminal()
+                    || verifiedLocal == null && previous.snapshot.state() != State.COMPLETE
+                    || verifiedLocal != null && previous.snapshot.state() == State.COMPLETE)) {
+                job = previous;
+            } else {
+                job = reserve(fileId, previous);
+                if (verifiedLocal != null) update(job, State.COMPLETE, verifiedLocal, null);
             }
-            Job existing = downloads.get(fileId);
-            if (existing != null && !existing.snapshot.state().terminal()) {
-                return existing.snapshot;
-            }
-            if (verifiedLocal != null) {
-                if (existing != null && existing.snapshot.state() == State.COMPLETE) {
-                    update(existing, State.COMPLETE, verifiedLocal, null);
-                    return existing.snapshot;
-                }
-                Job complete = new Job(fileId);
-                update(complete, State.COMPLETE, verifiedLocal, null);
-                jobs.put(complete.snapshot.jobId(), complete);
-                downloads.put(fileId, complete);
-                return complete.snapshot;
-            }
-            if (existing != null && existing.snapshot.state() != State.COMPLETE) {
-                return existing.snapshot;
-            }
-            return submit(fileId, existing);
         }
+        if (job == previous) return awaitExisting(job);
+        return admit(job, previous, verifiedLocal == null);
+    }
+
+    private void requireOpen() {
+        if (closed || recovering || !recoveryCompleted) throw new IllegalStateException("Job registry is not accepting jobs");
     }
 
     public Snapshot cancel(UUID jobId) {
@@ -98,21 +117,22 @@ public final class JobRegistry implements AutoCloseable {
 
     public Snapshot resume(UUID jobId) {
         Objects.requireNonNull(jobId, "jobId");
+        Job previous;
+        Job current;
+        boolean created;
         synchronized (lock) {
-            if (closed) {
-                throw new IllegalStateException("Job registry is closed");
-            }
-            Job previous = requireJob(jobId);
+            requireOpen();
+            previous = requireJob(jobId);
             if (previous.snapshot.state() != State.FAILED
-                    && previous.snapshot.state() != State.CANCELLED) {
+                    && previous.snapshot.state() != State.CANCELLED
+                    && previous.snapshot.state() != State.WAITING_USER) {
                 throw new IllegalStateException("Only stopped ordinary downloads can resume");
             }
-            Job current = downloads.get(previous.snapshot.fileId());
-            if (current != previous) {
-                return current.snapshot;
-            }
-            return submit(previous.snapshot.fileId(), previous);
+            current = downloads.get(previous.snapshot.fileId());
+            created = current == previous;
+            if (created) current = reserve(previous.snapshot.fileId(), previous);
         }
+        return created ? admit(current, previous, true) : awaitExisting(current);
     }
 
     private Job requireJob(UUID id) {
@@ -123,22 +143,56 @@ public final class JobRegistry implements AutoCloseable {
         return job;
     }
 
-    private Snapshot submit(FileId fileId, Job previous) {
-        Job job = new Job(fileId);
+    private Job reserve(FileId fileId, Job previous) {
+        long generation = previous == null ? 1 : Math.incrementExact(previous.identity.generation());
+        Job job = new Job(new DownloadJobStore.Entry(UUID.randomUUID(), fileId, generation,
+                Instant.now(), DownloadJobStore.Outcome.PENDING));
         jobs.put(job.snapshot.jobId(), job);
         downloads.put(fileId, job);
+        return job;
+    }
+
+    private Snapshot admit(Job job, Job previous, boolean runDownload) {
+        Snapshot initial = job.snapshot;
         try {
-            workers.execute(() -> run(job));
-        } catch (RuntimeException exception) {
-            jobs.remove(job.snapshot.jobId());
-            if (previous == null) {
-                downloads.remove(fileId);
-            } else {
-                downloads.put(fileId, previous);
+            if (store != null) store.create(job.identity.withOutcome(runDownload
+                    ? DownloadJobStore.Outcome.PENDING : DownloadJobStore.Outcome.COMPLETE));
+            synchronized (lock) {
+                if (closed) throw new IllegalStateException("Job registry is closed");
+                if (runDownload) workers.execute(() -> run(job));
+                job.admitted.complete(null);
             }
-            throw exception;
+            return initial;
+        } catch (IOException | RuntimeException exception) {
+            synchronized (lock) {
+                jobs.remove(job.snapshot.jobId());
+                if (downloads.get(job.identity.fileId()) == job) {
+                    if (previous == null) downloads.remove(job.identity.fileId());
+                    else downloads.put(job.identity.fileId(), previous);
+                }
+                job.admitted.completeExceptionally(exception);
+            }
+            if (exception instanceof IOException failure) throw new UncheckedIOException(failure);
+            throw (RuntimeException) exception;
         }
-        return job.snapshot;
+    }
+
+    private Snapshot awaitExisting(Job job) {
+        try {
+            job.admitted.get();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            InterruptedIOException failure = new InterruptedIOException("Interrupted while recording job");
+            failure.initCause(exception);
+            throw new UncheckedIOException(failure);
+        } catch (ExecutionException exception) {
+            if (exception.getCause() instanceof IOException failure) throw new UncheckedIOException(failure);
+            if (exception.getCause() instanceof RuntimeException failure) throw failure;
+            throw new IllegalStateException("Job admission failed", exception.getCause());
+        }
+        synchronized (lock) {
+            return job.snapshot;
+        }
     }
 
     public Optional<Snapshot> find(UUID jobId) {
@@ -151,56 +205,128 @@ public final class JobRegistry implements AutoCloseable {
 
     private void run(Job job) {
         synchronized (lock) {
-            if (closed || job.cancellationRequested) {
-                update(job, State.CANCELLED, null, new JobError("CANCELLED", "Download stopped"));
-                return;
+            if (!closed && !job.cancellationRequested) {
+                job.worker = Thread.currentThread();
+                update(job, State.CHECKING_LOCAL, null, null);
             }
-            job.worker = Thread.currentThread();
-            update(job, State.CHECKING_LOCAL, null, null);
+        }
+        if (job.worker == null) {
+            finish(job, State.CANCELLED, null, new JobError("CANCELLED", "Download stopped"));
+            return;
         }
         try {
-            Manifest manifest = Objects.requireNonNull(download.download(job.snapshot.fileId(), progress -> recordProgress(job, progress)), "result");
-            if (!manifest.fileId().equals(job.snapshot.fileId())) {
+            Manifest manifest = Objects.requireNonNull(download.download(job.identity.fileId(),
+                    progress -> recordProgress(job, progress)), "result");
+            if (!manifest.fileId().equals(job.identity.fileId())) {
                 throw new IllegalStateException("Download returned a different File ID");
             }
-            synchronized (lock) {
-                if (closed || job.cancellationRequested || Thread.currentThread().isInterrupted()) {
-                    update(job, State.CANCELLED, null, new JobError("CANCELLED", "Download stopped"));
-                } else {
-                    update(job, State.COMPLETE, manifest, null);
-                }
-                job.worker = null;
-            }
+            finish(job, State.COMPLETE, manifest, null);
         } catch (Throwable failure) {
+            State state = State.FAILED;
+            String code = "IO_ERROR";
+            if (failure instanceof FileVerifier.FileHashMismatchException) {
+                state = State.INTEGRITY_FAILED;
+                code = "HASH_MISMATCH";
+            } else if (failure instanceof Downloader.MetadataConflictException) {
+                state = State.INVALID_MANIFEST;
+                code = "INVALID_MANIFEST";
+            } else if (failure instanceof InterruptedException
+                    || failure instanceof InterruptedIOException && Thread.currentThread().isInterrupted()) {
+                state = State.CANCELLED;
+                code = "CANCELLED";
+            } else if (failure instanceof DhtDownloader.NoProvidersException) {
+                code = "NO_PROVIDER";
+            } else if (failure instanceof StorageFullException) {
+                code = "STORAGE_FULL";
+            } else if (failure instanceof TimeoutException) {
+                code = "LOOKUP_TIMEOUT";
+            }
+            finish(job, state, null, new JobError(code, failure.getClass().getSimpleName()));
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            if (failure instanceof Error error) throw error;
+        }
+    }
+
+    private State stoppedState(Job job, State candidate) {
+        if (candidate == State.INVALID_MANIFEST || candidate == State.INTEGRITY_FAILED) return candidate;
+        return closed || job.cancellationRequested || Thread.currentThread().isInterrupted()
+                ? State.CANCELLED : candidate;
+    }
+
+    private void finish(Job job, State candidate, Manifest result, JobError error) {
+        while (true) {
             synchronized (lock) {
-                State state = State.FAILED;
-                String code = "IO_ERROR";
-                if (closed || job.cancellationRequested || failure instanceof InterruptedException
-                        || failure instanceof InterruptedIOException
-                        && Thread.currentThread().isInterrupted()) {
-                    state = State.CANCELLED;
-                    code = "CANCELLED";
-                } else if (failure instanceof FileVerifier.FileHashMismatchException) {
-                    state = State.INTEGRITY_FAILED;
-                    code = "HASH_MISMATCH";
-                } else if (failure instanceof Downloader.MetadataConflictException) {
-                    state = State.INVALID_MANIFEST;
-                    code = "INVALID_MANIFEST";
-                } else if (failure instanceof DhtDownloader.NoProvidersException) {
-                    code = "NO_PROVIDER";
-                } else if (failure instanceof StorageFullException) {
-                    code = "STORAGE_FULL";
-                } else if (failure instanceof TimeoutException) {
-                    code = "LOOKUP_TIMEOUT";
+                candidate = stoppedState(job, candidate);
+            }
+            if (candidate == State.CANCELLED) {
+                result = null;
+                error = new JobError("CANCELLED", "Download stopped");
+            }
+            IOException persistenceFailure = null;
+            if (store != null) {
+                boolean interrupted = Thread.interrupted();
+                try {
+                    store.update(job.identity.withOutcome(DownloadJobStore.Outcome.valueOf(candidate.name())));
+                } catch (IOException exception) {
+                    persistenceFailure = exception;
+                } catch (RuntimeException exception) {
+                    persistenceFailure = new IOException("Could not persist download job", exception);
+                } finally {
+                    if (interrupted) Thread.currentThread().interrupt();
                 }
-                update(job, state, null, new JobError(code, failure.getClass().getSimpleName()));
+            }
+            if (persistenceFailure != null) {
+                System.err.println("Could not persist download job " + job.identity.jobId());
+            }
+            synchronized (lock) {
+                if (persistenceFailure != null) {
+                    if (candidate != State.INVALID_MANIFEST && candidate != State.INTEGRITY_FAILED) {
+                        candidate = stoppedState(job, State.FAILED);
+                        error = new JobError(persistenceFailure instanceof StorageFullException
+                                ? "STORAGE_FULL" : "IO_ERROR", "Could not persist job outcome");
+                        result = null;
+                    }
+                } else if (stoppedState(job, candidate) != candidate) {
+                    candidate = State.CANCELLED;
+                    continue;
+                }
+                update(job, candidate, result, error);
                 job.worker = null;
+                return;
             }
-            if (failure instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
+        }
+    }
+
+    public RecoveryReport recover(ManifestStore manifests, ChunkStore chunks, FileCommitService commits)
+            throws IOException {
+        synchronized (lock) {
+            if (store == null || closed || recovering || recoveryCompleted || !jobs.isEmpty()) {
+                throw new IllegalStateException("Job recovery must run before accepting jobs");
             }
-            if (failure instanceof Error error) {
-                throw error;
+            recovering = true;
+        }
+        try {
+            DownloadJobRecovery.Result result = DownloadJobRecovery.restore(store, manifests, chunks, commits);
+            synchronized (lock) {
+                if (closed) throw new IllegalStateException("Job registry is closed");
+                for (DownloadJobRecovery.Restored restored : result.jobs()) {
+                    Job job = new Job(restored.entry());
+                    job.snapshot = restored.snapshot();
+                    job.admitted.complete(null);
+                    jobs.put(job.identity.jobId(), job);
+                    Job current = downloads.get(job.identity.fileId());
+                    if (current == null || current.identity.generation() < job.identity.generation()
+                            || current.identity.generation() == job.identity.generation()
+                            && current.identity.jobId().compareTo(job.identity.jobId()) < 0) {
+                        downloads.put(job.identity.fileId(), job);
+                    }
+                }
+                recoveryCompleted = true;
+            }
+            return new RecoveryReport(result.jobs().size(), result.ignoredFiles());
+        } finally {
+            synchronized (lock) {
+                recovering = false;
             }
         }
     }
@@ -236,22 +362,26 @@ public final class JobRegistry implements AutoCloseable {
             workers.shutdownNow();
         }
         workers.close();
+        List<Job> unfinished;
         synchronized (lock) {
-            for (Job job : jobs.values()) {
-                if (!job.snapshot.state().terminal()) {
-                    update(job, State.CANCELLED, null, new JobError("CANCELLED", "Download stopped"));
-                }
-            }
+            unfinished = jobs.values().stream().filter(job -> !job.snapshot.state().terminal()).toList();
         }
+        for (Job job : unfinished) {
+            finish(job, State.CANCELLED, null, new JobError("CANCELLED", "Download stopped"));
+        }
+    }
+
+    public record RecoveryReport(int restoredJobs, List<String> ignoredFiles) {
+        public RecoveryReport { ignoredFiles = List.copyOf(ignoredFiles); }
     }
 
     public enum State {
         QUEUED, CHECKING_LOCAL, LOOKUP, MANIFEST, DOWNLOADING, VERIFYING,
-        COMPLETE, FAILED, CANCEL_REQUESTED, CANCELLED, INVALID_MANIFEST, INTEGRITY_FAILED;
+        COMPLETE, FAILED, CANCEL_REQUESTED, CANCELLED, WAITING_USER, INVALID_MANIFEST, INTEGRITY_FAILED;
 
         public boolean terminal() {
             return switch (this) {
-                case COMPLETE, FAILED, CANCELLED, INVALID_MANIFEST, INTEGRITY_FAILED -> true;
+                case COMPLETE, FAILED, CANCELLED, WAITING_USER, INVALID_MANIFEST, INTEGRITY_FAILED -> true;
                 default -> false;
             };
         }
@@ -271,14 +401,16 @@ public final class JobRegistry implements AutoCloseable {
     }
 
     private static final class Job {
+        private final DownloadJobStore.Entry identity;
+        private final CompletableFuture<Void> admitted = new CompletableFuture<>();
         private Snapshot snapshot;
         private boolean cancellationRequested;
         private Thread worker;
 
-        private Job(FileId fileId) {
-            Instant now = Instant.now();
-            snapshot = new Snapshot(UUID.randomUUID(), fileId, State.QUEUED, now, now,
-                    null, null, null, 0, 0, null);
+        private Job(DownloadJobStore.Entry identity) {
+            this.identity = identity;
+            snapshot = new Snapshot(identity.jobId(), identity.fileId(), State.QUEUED,
+                    identity.createdAt(), identity.createdAt(), null, null, null, 0, 0, null);
         }
     }
 }
