@@ -12,7 +12,7 @@ KadShare là hệ thống lưu trữ file P2P, không có server trung tâm. M�
 |----------|-------------|------------------|-------------|
 | **Transport** | UDP | TCP | HTTP/1.1 trên TCP |
 | **Default port** | `4000/udp` | `4001/tcp` | `8080/tcp` |
-| **Purpose** | `PING`, tìm node/provider, lưu provider record | Truyền Manifest, chunk và xác nhận replica | Web UI tạo và theo dõi tác vụ |
+| **Purpose** | `PING`, tìm node/provider, lưu provider record | Truyền Manifest, chunk và xác minh file hoàn chỉnh | Web UI tạo và theo dõi tác vụ |
 | **Framing** | Một datagram là một message | Header có độ dài payload | HTTP `Content-Length` |
 | **Data format** | Nhị phân, big-endian | Nhị phân; Manifest là JSON UTF-8 | JSON UTF-8; upload/download là byte stream |
 | **Session model** | Stateless theo từng RPC | Không có session gắn với connection; một request/response mỗi connection | Stateful theo tài nguyên và job, không có login session ở v1 |
@@ -22,7 +22,7 @@ Quy ước chung:
 - `NodeId`, `FileId` và DHT `Key` đều dài 32 byte. `FileId = SHA-256(file bytes)` và `Key = FileId`.
 - Số nguyên nhị phân là unsigned, big-endian. ID/hash trong JSON và URL là 64 ký tự hex thường.
 - Chunk cố định 262144 byte; file từ 0 đến 1073741824 byte, tối đa 4096 chunk.
-- `R=3` nghĩa là ba replica nội dung ngoài node upload. `k=20` là tham số routing/provider của Kademlia, không phải số replica.
+- `k=20` là tham số routing/provider của Kademlia.
 - Trong Docker, listener bind `0.0.0.0`; địa chỉ/cổng và các giới hạn hoạt động lấy từ cấu hình, không hard-code trong mã nguồn.
 
 ---
@@ -119,8 +119,8 @@ trước khi băm; state là QUEUED, PROCESSING, COMPLETE hoặc FAILED; tiến 
 verifiedBytes, chunksDone, chunksTotal. localStored xác nhận bản local đã được commit;
 announceState là NOT_STARTED, PUBLISHED, PARTIAL, FAILED hoặc LOCAL_ONLY, kèm
 announceAttempted/announceSucceeded/announceError. COMPLETE không bảo đảm announce thành
-công. Replica chưa chạy có replicationState=NOT_STARTED, replicaTarget=3,
-replicaSucceeded=0 và replicaNodeIds rỗng. Upload không hỗ trợ cancel/resume, trả 409
+công.
+Upload không hỗ trợ cancel/resume, trả 409
 UNSUPPORTED_JOB_ACTION; download giữ state machine và cancel/resume riêng.
 
 GET `/api/files/{fileId}/content` chỉ xuất bản local đã sẵn sàng, xác minh hash trước header 200 và giữ lease đọc đến khi kết thúc. Response có Content-Length, Content-Disposition filename/filename* UTF-8; đọc từng chunk, không gom toàn file vào RAM. Thiếu file trả 404, chưa sẵn sàng/hỏng trả 409. Sau header 200, lỗi chỉ đóng stream. Chuẩn bị response giới hạn 10 giây; khi xuất không có deadline tổng, mỗi lần ghi chunk giới hạn 10 giây.
@@ -213,13 +213,12 @@ provider được tạo từ `senderId`, IP của datagram nguồn và `tcpPort`
 | `GET /api/status` | Trạng thái node/DHT/storage | `200` JSON |
 | `GET /api/peers` | Snapshot routing table | `200` JSON |
 | `GET /api/files` | Danh sách file cục bộ có phân trang | `200` JSON |
-| `POST /api/uploads` | Nhận file, xử lý và replication nền | `202 JobView` |
+| `POST /api/uploads` | Lưu/xác minh file local và công bố provider | `202 JobView` |
 | `POST /api/downloads` | Tạo/dùng chung download job | `202 JobView`; `200` nếu đã có bản hoàn chỉnh |
 | `GET /api/jobs/{jobId}` | Theo dõi job | `200 JobView` |
 | `POST /api/jobs/{jobId}/cancel` | Hủy có giữ tiến độ hợp lệ | `200/202 JobView` |
 | `POST /api/jobs/{jobId}/resume` | Tạo generation download mới | `202 JobView` |
 | `GET /api/files/{fileId}/content` | Stream bản đã xác minh | `200` bytes |
-| `POST /api/files/{fileId}/replicate` | Bổ sung replica thủ công | `202 JobView` |
 | `POST /api/files/{fileId}/restart` | Bỏ lượt lỗi và tải lại chủ động | `202 JobView` |
 | `DELETE /api/files/{fileId}` | Xóa dữ liệu ở node hiện tại | `204` |
 
@@ -292,7 +291,7 @@ sequenceDiagram
     Note over N: Gộp theo NodeId, tối đa alpha=3 RPC đang chờ
 ```
 
-### 6.2 Upload và replication
+### 6.2 Upload và công bố provider
 
 ```mermaid
 sequenceDiagram
@@ -300,22 +299,13 @@ sequenceDiagram
     actor C as Trình duyệt
     participant A as Node upload
     participant D as DHT peers
-    participant R as Replica node
     C->>A: POST /api/uploads + file bytes
     A-->>C: 202 JobView
     A->>A: Chunk, hash, tạo Manifest, xác minh local
     A->>D: FIND_NODE(FileId) và STORE bản của A
-    A->>R: PUT_MANIFEST
-    R-->>A: OK + FileId
-    loop Mỗi chunk
-        A->>R: PUT_CHUNK(FileId, index, bytes)
-        R-->>A: OK / HASH_MISMATCH / STORAGE_FULL
-    end
-    A->>R: COMMIT_FILE(FileId)
-    R->>R: Xác minh đủ chunk và SHA-256 toàn file
-    R-->>A: OK + FileId
-    R->>D: STORE provider record
-    Note over A: Lặp đến R=3 hoặc hết ứng viên/ngân sách
+    D-->>A: STORE_RESP
+    C->>A: GET /api/jobs/{jobId}
+    A-->>C: localStored và kết quả announce
 ```
 
 ### 6.3 Download với provider lỗi
@@ -375,8 +365,8 @@ V1 không xác thực peer, không TLS, không chống Sybil/NAT hoặc xóa to�
 4. **Nhị phân cho KDP/KTP, JSON cho Manifest/API:** nhị phân giữ datagram nhỏ và truyền chunk trực tiếp; JSON dễ kiểm tra/gỡ lỗi cho metadata và client HTTP. Đánh đổi là hệ thống có hai codec cần test độc lập.
 5. **DHT 256 bit và File ID là hash nội dung:** dùng cùng không gian với SHA-256, tránh cắt key; cùng nội dung khác tên có cùng File ID. Đánh đổi là phải đọc toàn file để tính/xác minh ID.
 6. **Không có connection session trong KTP:** mỗi request mở connection riêng nên timeout, retry và cleanup đơn giản, nhưng tốn thêm TCP handshake. Trạng thái file/Manifest vẫn được lưu độc lập với connection.
-7. **`COMMIT_FILE`:** ACK từng chunk chưa chứng minh replica hoàn chỉnh. COMMIT tạo ranh giới rõ trước khi node GET/announce file, đổi lại phải đọc và băm lại toàn file.
-8. **HTTP job bất đồng bộ:** upload/download/replication có thể kéo dài hơn thời gian hợp lý của một HTTP request. `202 + JobView` cho phép client theo dõi/hủy/resume, nhưng cần registry và state machine thread-safe.
+7. **`COMMIT_FILE`:** ACK từng chunk chưa chứng minh file hoàn chỉnh. COMMIT tạo ranh giới rõ trước khi node GET/announce file, đổi lại phải đọc và băm lại toàn file.
+8. **HTTP job bất đồng bộ:** upload/download có thể kéo dài hơn thời gian hợp lý của một HTTP request. `202 + JobView` cho phép client theo dõi; download hỗ trợ hủy/resume, cần registry và state machine thread-safe.
 9. **Chỉ provider đầy đủ:** DHT record theo file đơn giản hơn record theo từng chunk; downloader đổi lại không tận dụng peer chỉ giữ một phần file trong v1.
 
 Các chi tiết byte, idempotency, staging, recovery và job state phải được giữ đồng bộ với mã nguồn khi triển khai.
