@@ -34,6 +34,7 @@ import java.util.function.BooleanSupplier;
 
 /** Owns upload staging and jobs; the shared ApiServer owns the HTTP listener. */
 final class UploadApiHandler implements AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(UploadApiHandler.class.getName());
     private static final JsonFactory JSON = new JsonFactory();
     private final NodeConfig config;
     private final UploadService uploads;
@@ -96,6 +97,7 @@ final class UploadApiHandler implements AutoCloseable {
             if (size > Manifest.MAX_FILE_SIZE) throw new ApiError(413, "TOO_LARGE");
             String name = decodeName(exchange.getRequestHeaders().getFirst("X-File-Name"));
             job = reserve(size);
+            LOG.log(System.Logger.Level.INFO, "UPLOAD job=" + job.id + " event=RECEIVING bytes=" + size);
             Path staging = config.dataDirectory().resolve("staging");
             Files.createDirectories(staging);
             directory = Files.createTempDirectory(staging, "upload-");
@@ -134,12 +136,16 @@ final class UploadApiHandler implements AutoCloseable {
             exchange.getResponseHeaders().set("Location", "/api/jobs/" + job.id);
             send(exchange, 202, accepted);
         } catch (ApiError failure) {
+            LOG.log(System.Logger.Level.WARNING, "UPLOAD event=REJECTED code=" + failure.getMessage());
             sendError(exchange, failure.status, failure.getMessage());
         } catch (IOException failure) {
+            LOG.log(System.Logger.Level.WARNING, "UPLOAD job=" + (job == null ? "-" : job.id)
+                    + " event=RECEIVE_FAILED cause=" + failure.getClass().getSimpleName());
             sendError(exchange, failure instanceof EOFException ? 400
                     : StorageFullException.isStorageFull(failure) ? 507 : 500,
                     failure instanceof EOFException ? "INCOMPLETE_UPLOAD" : "IO_ERROR");
         } catch (IllegalArgumentException failure) {
+            LOG.log(System.Logger.Level.WARNING, "UPLOAD event=REJECTED code=INVALID_FILE_NAME");
             sendError(exchange, 400, "INVALID_FILE_NAME");
         } finally {
             if (!submitted && job != null) {
@@ -163,10 +169,16 @@ final class UploadApiHandler implements AutoCloseable {
     private void process(Job job, Path directory, String name) {
         try {
             synchronized (job) { job.state = "PROCESSING"; }
+            LOG.log(System.Logger.Level.INFO, "UPLOAD job=" + job.id + " event=PROCESSING");
             Manifest manifest = uploads.store(directory.resolve("source"), name, directory.resolve("chunks"));
             synchronized (job) { job.manifest = manifest; }
+            LOG.log(System.Logger.Level.INFO, "UPLOAD job=" + job.id + " event=VERIFIED file="
+                    + manifest.fileId().hex() + " bytes=" + job.size + " chunks=" + manifest.chunkCount());
             ProviderPublisher.Result result = publisher.publish(manifest.fileId());
             synchronized (job) { job.announce = result; job.state = "COMPLETE"; }
+            LOG.log(result.error() == null ? System.Logger.Level.INFO : System.Logger.Level.WARNING,
+                    "UPLOAD job=" + job.id + " event=ANNOUNCE file=" + manifest.fileId().hex()
+                            + " state=" + result.state() + " peers=" + result.succeeded() + "/" + result.attempted());
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             job.fail("CANCELLED");
@@ -179,6 +191,12 @@ final class UploadApiHandler implements AutoCloseable {
             finally {
                 ownedDirectories.remove(directory);
                 synchronized (this) { active--; }
+                String state;
+                String error;
+                synchronized (job) { state = job.state; error = job.error; }
+                LOG.log(error == null ? System.Logger.Level.INFO : System.Logger.Level.WARNING,
+                        "UPLOAD job=" + job.id + " event=FINISHED state=" + state
+                                + (error == null ? "" : " error=" + error));
             }
         }
     }

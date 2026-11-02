@@ -28,6 +28,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 public final class JobRegistry implements AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(JobRegistry.class.getName());
     private final DownloadOperation download;
     private final DownloadJobStore store;
     private final Object lock = new Object();
@@ -162,6 +163,7 @@ public final class JobRegistry implements AutoCloseable {
                 if (runDownload) workers.execute(() -> run(job));
                 job.admitted.complete(null);
             }
+            if (!runDownload) logSnapshot(initial);
             return initial;
         } catch (IOException | RuntimeException exception) {
             synchronized (lock) {
@@ -214,6 +216,8 @@ public final class JobRegistry implements AutoCloseable {
             finish(job, State.CANCELLED, null, new JobError("CANCELLED", "Download stopped"));
             return;
         }
+        LOG.log(System.Logger.Level.INFO, "DOWNLOAD job=" + job.identity.jobId()
+                + " event=STARTED file=" + job.identity.fileId().hex());
         try {
             Manifest manifest = Objects.requireNonNull(download.download(job.identity.fileId(),
                     progress -> recordProgress(job, progress)), "result");
@@ -278,6 +282,7 @@ public final class JobRegistry implements AutoCloseable {
             if (persistenceFailure != null) {
                 System.err.println("Could not persist download job " + job.identity.jobId());
             }
+            Snapshot finished;
             synchronized (lock) {
                 if (persistenceFailure != null) {
                     if (candidate != State.INVALID_MANIFEST && candidate != State.INTEGRITY_FAILED) {
@@ -292,8 +297,10 @@ public final class JobRegistry implements AutoCloseable {
                 }
                 update(job, candidate, result, error);
                 job.worker = null;
-                return;
+                finished = job.snapshot;
             }
+            logSnapshot(finished);
+            return;
         }
     }
 
@@ -343,6 +350,7 @@ public final class JobRegistry implements AutoCloseable {
 
     private void recordProgress(Job job, DownloadProgress progress) {
         Objects.requireNonNull(progress, "progress");
+        Snapshot changed = null;
         synchronized (lock) {
             Snapshot previous = job.snapshot;
             if (closed || job.cancellationRequested || previous.state().terminal()) {
@@ -352,7 +360,17 @@ public final class JobRegistry implements AutoCloseable {
                     State.valueOf(progress.phase().name()), previous.createdAt(), Instant.now(),
                     null, null, progress.fileSize(), progress.verifiedBytes(),
                     progress.chunksDone(), progress.chunksTotal());
+            if (previous.state() != job.snapshot.state()) changed = job.snapshot;
         }
+        if (changed != null) logSnapshot(changed);
+    }
+
+    private static void logSnapshot(Snapshot snapshot) {
+        LOG.log(snapshot.error() == null ? System.Logger.Level.INFO : System.Logger.Level.WARNING,
+                "DOWNLOAD job=" + snapshot.jobId() + " file=" + snapshot.fileId().hex()
+                        + " state=" + snapshot.state() + " verifiedBytes=" + snapshot.verifiedBytes()
+                        + " chunks=" + snapshot.chunksDone() + "/" + snapshot.chunksTotal()
+                        + (snapshot.error() == null ? "" : " error=" + snapshot.error().code()));
     }
 
     @Override
