@@ -50,7 +50,7 @@ public final class ChunkStore {
                 copyExactly(input, output, expected);
             }
             if (!HashUtils.sha256(temporary).equals(manifest.chunkHashes().get(index))) {
-                throw new IOException("SHA-256 chunk không khớp Manifest");
+                throw new CorruptChunkException("SHA-256 chunk không khớp Manifest");
             }
             Files.createDirectories(target.getParent());
             boolean stored = publish(temporary, target);
