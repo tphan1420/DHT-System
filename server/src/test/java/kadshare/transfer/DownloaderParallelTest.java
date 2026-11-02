@@ -79,6 +79,8 @@ class DownloaderParallelTest {
         private final AtomicInteger nodeMaximum;
         private final AtomicReference<Throwable> failure = new AtomicReference<>();
         private final boolean failFirst;
+        private volatile boolean stallAll;
+        private final CountDownLatch cancelledSockets = new CountDownLatch(4);
         private volatile boolean closed;
 
         Peer(int seed, CountDownLatch entered, CountDownLatch gate,
@@ -153,6 +155,21 @@ class DownloaderParallelTest {
                 nodeMaximum.accumulateAndGet(nodeActive.incrementAndGet(), Math::max);
                 counted = true;
                 entered.countDown();
+                if (stallAll) {
+                    byte[] bytes = Arrays.copyOfRange(content, index * Manifest.CHUNK_SIZE,
+                            (index + 1) * Manifest.CHUNK_SIZE);
+                    KtpFrameCodec.writeHeader(socket.getOutputStream(), new KtpHeader(0x83,
+                            request.requestId(), 1 + bytes.length));
+                    socket.getOutputStream().write(0);
+                    socket.getOutputStream().write(bytes, 0, 1);
+                    socket.getOutputStream().flush();
+                    try {
+                        assertEquals(-1, socket.getInputStream().read());
+                    } finally {
+                        cancelledSockets.countDown();
+                    }
+                    return;
+                }
                 if (failFirst && index == 0) {
                     assertTrue(entered.await(3, TimeUnit.SECONDS));
                     KtpFrameCodec.writeHeader(socket.getOutputStream(), new KtpHeader(0x83, request.requestId(), 1));
@@ -203,6 +220,58 @@ class DownloaderParallelTest {
             workers.close();
             assertFalse(acceptor.isAlive());
             assertNull(failure.get(), () -> String.valueOf(failure.get()));
+        }
+    }
+
+    @Test
+    void registryCancelClosesTcpWorkersAndResumeKeepsVerifiedLocalChunk() throws Exception {
+        CountDownLatch entered = new CountDownLatch(4);
+        CountDownLatch gate = new CountDownLatch(0);
+        try (Peer peer = new Peer(99, entered, gate, new AtomicInteger(), new AtomicInteger(), false)) {
+            peer.stallAll = true;
+            new ManifestStore(temporary).put(peer.manifest);
+            byte[] first = Arrays.copyOfRange(peer.content, 0, Manifest.CHUNK_SIZE);
+            chunks.put(peer.manifest, 0, new java.io.ByteArrayInputStream(first), first.length);
+            try (JobRegistry registry = new JobRegistry((id, progress) ->
+                    downloader.download(List.of(peer.address()), id, progress))) {
+                var started = registry.startDownload(peer.manifest.fileId());
+                assertTrue(entered.await(3, TimeUnit.SECONDS));
+                assertEquals(1, registry.find(started.jobId()).orElseThrow().chunksDone());
+                registry.cancel(started.jobId());
+                var cancelled = assertTimeoutPreemptively(java.time.Duration.ofSeconds(3), () -> {
+                    while (true) {
+                        var snapshot = registry.find(started.jobId()).orElseThrow();
+                        if (snapshot.state().terminal()) {
+                            return snapshot;
+                        }
+                        Thread.sleep(5);
+                    }
+                });
+                assertEquals(JobRegistry.State.CANCELLED, cancelled.state());
+                assertTrue(peer.cancelledSockets.await(3, TimeUnit.SECONDS));
+                assertArrayEquals(first, chunks.readVerified(peer.manifest, 0));
+                assertFalse(commits.isVerifiedComplete(peer.manifest.fileId()));
+                try (var files = Files.list(temporary.resolve("tmp"))) {
+                    assertEquals(0, files.count());
+                }
+                peer.stallAll = false;
+                var resumed = registry.resume(started.jobId());
+                assertNotEquals(started.jobId(), resumed.jobId());
+                var complete = assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+                    while (true) {
+                        var snapshot = registry.find(resumed.jobId()).orElseThrow();
+                        if (snapshot.state().terminal()) {
+                            return snapshot;
+                        }
+                        Thread.sleep(5);
+                    }
+                });
+                assertEquals(JobRegistry.State.COMPLETE, complete.state());
+                assertEquals(peer.content.length, complete.verifiedBytes());
+                assertEquals(11, peer.totalChunks.get());
+                assertTrue(commits.isVerifiedComplete(peer.manifest.fileId()));
+                assertArrayEquals(first, chunks.readVerified(peer.manifest, 0));
+            }
         }
     }
 

@@ -1,7 +1,7 @@
 # KadShare Web UI
 
 Bản giao diện tĩnh HTML/CSS/JavaScript, không dùng framework hoặc dịch vụ bên ngoài.
-File nằm trong Maven resources để HTTP server Java có thể phục vụ cùng origin sau này.
+File nằm trong Maven resources và được HTTP server Java phục vụ cùng origin với API.
 
 ## Xem trước
 
@@ -19,9 +19,18 @@ Server này chỉ phục vụ file tĩnh, không phải HTTP API của node Java
 - Điều hướng File / Tác vụ / Mạng ngang hàng, responsive trên điện thoại.
 - Chọn hoặc kéo thả file, hiển thị tên/kích thước thật và bỏ chọn; giới hạn 1 GiB/file.
 - Kiểm tra File ID 64 ký tự hex thường, chỉ kiểm cú pháp, không xác nhận file tồn tại.
-- Không gọi mạng, không ghi dữ liệu, không tạo job hoặc số liệu demo. Reload sẽ bỏ danh sách đã chọn.
+- Phần download gọi HTTP API thật để tạo và theo dõi job, hủy/resume và xuất bản đã xác minh.
+- Mục Tác vụ hiển thị snapshot từ node, không mô phỏng tiến độ. Trình duyệt giữ tối đa 50 Job ID để tra cứu lại sau reload; lịch sử server chưa bền vững qua restart.
+- Phần chọn file upload vẫn chỉ giữ tham chiếu trong trình duyệt, chưa gửi nội dung. Reload bỏ danh sách file đã chọn.
 
-## Chức năng đề xuất khi API sẵn sàng
+## Dùng với node Java
+
+Chạy `kadshare.app.NodeMain`, sau đó mở địa chỉ HTTP từ cấu hình node, mặc định `http://127.0.0.1:8080`.
+Java phục vụ HTML/CSS/JavaScript từ resources cùng origin với API. Server preview ở cổng 5173 chỉ dành cho xem bố cục và không cung cấp API download.
+
+Nhập File ID trong File của tôi, bấm Bắt đầu tải; xem tiến độ tại Tác vụ. Chỉ khi COMPLETE mới xuất hiện Lưu về máy. FAILED/CANCELLED có thể Tiếp tục tải; INVALID_MANIFEST/INTEGRITY_FAILED cần xử lý riêng, không resume thông thường. CANCEL_REQUESTED đang dọn worker nên nút hủy tạm khóa.
+
+## Endpoint đang dùng và các phần còn chờ tích hợp
 
 | Khu vực | Chức năng | Endpoint trong đặc tả |
 |---|---|---|
@@ -31,6 +40,7 @@ Server này chỉ phục vụ file tĩnh, không phải HTTP API của node Java
 | Mạng | Node ID, DHT state và snapshot peer/bucket | `GET /api/status`, `GET /api/peers` |
 
 Chưa chốt JSON response cho danh sách file/peer trong UI; cần đối chiếu implementation API trước khi tích hợp.
+API download/job/content đã nối; danh sách file, trạng thái/peer và upload chưa nối trong phần này.
 Chưa có endpoint liệt kê toàn bộ jobs trong đặc tả: UI sẽ theo dõi job ID trả về từ các thao tác mình tạo.
 Không coi HTTP 202 là đã hoàn tất, không coi 100% chunk là đã xác minh toàn file.
 Các chức năng xóa file/replicate có thể bổ sung sau; thao tác xóa cần xác nhận và chỉ xóa dữ liệu cục bộ.
@@ -44,6 +54,8 @@ Hợp đồng mạng: [protocol-design.md](../../../../../docs/protocol-design.m
 - `showView` đối chiếu hash với ba trang cho phép rồi đổi trang và trạng thái điều hướng; không ghép hash tùy ý vào selector.
 - Server preview chỉ đọc các asset trong danh sách cố định, trả 404 cho API; không đọc file theo đường dẫn tùy ý từ request.
 
-Vấn đáp: chọn file đã upload chưa? **Chưa, chỉ có metadata trên trình duyệt.** File ID đúng định dạng có chắc tải được không? **Không, chưa lookup/xác minh.** Vì sao không giả lập tiến độ? **Chưa có job thật để đo byte đã xác minh.**
+Download dùng `requestJob` để kiểm response, `watchJob` để render/sắp poll, `pollJob` để đọc snapshot và `actOnJob` để hủy/resume. Revision loại response GET cũ khi có thao tác mới; không cho snapshot cũ đè trạng thái vừa nhận. Poll dùng setTimeout sau mỗi response nên không chồng request trong luồng bình thường; lỗi kết nối thử lại sau 3 giây, 404 dừng poll.
+
+Vấn đáp: chọn file đã upload chưa? **Chưa, chỉ có metadata trên trình duyệt.** File ID đúng định dạng có chắc tải được không? **Không, phải có nguồn và xác minh thành công.** Đủ byte đã COMPLETE chưa? **Chưa, còn VERIFYING/commit.** Reload có tự tạo job không? **Không, chỉ GET lại Job ID đã lưu.**
 
 Bài tập an toàn: đổi thông báo khi File ID sai, thử chuỗi ngắn và chuỗi 64 ký tự hex; không thay giới hạn giao thức.

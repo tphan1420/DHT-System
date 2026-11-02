@@ -159,6 +159,90 @@ class DhtDownloaderTest {
     }
 
     @Test
+    void httpRequestFindsProviderDownloadsTcpAndReturnsCompletedJob() throws Exception {
+        byte[] original = new byte[600_000];
+        new Random(104).nextBytes(original);
+        try (Node source = new Node("http-source"); Node holder = new Node("http-holder");
+             Node target = new Node("http-target"); JobRegistry registry = new JobRegistry(target.downloads)) {
+            Manifest manifest = prepare(source, original);
+            publish(source, holder, manifest);
+            target.routing.observe(holder.contact());
+            NodeConfig httpConfig = new NodeConfig(NodeConfig.NodeMode.CREATE, "127.0.0.1",
+                    target.config.udpPort(), target.config.tcpPort(), "127.0.0.1", tcpPort(), "",
+                    20, 86400, 200, 0, 256, 3, 2000, target.root);
+            try (var api = new kadshare.api.ApiServer(httpConfig, registry, target.commits, () -> true);
+                 var client = java.net.http.HttpClient.newHttpClient()) {
+                api.start();
+                String base = "http://127.0.0.1:" + api.localPort();
+                var create = java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "/api/downloads"))
+                        .timeout(Duration.ofSeconds(3)).header("Content-Type", "application/json")
+                        .POST(java.net.http.HttpRequest.BodyPublishers.ofString(
+                                "{\"fileId\":\"" + manifest.fileId().hex() + "\"}")).build();
+                var accepted = client.send(create, java.net.http.HttpResponse.BodyHandlers.ofString());
+                assertEquals(202, accepted.statusCode());
+                String jobId = null;
+                try (var parser = new com.fasterxml.jackson.core.JsonFactory().createParser(accepted.body())) {
+                    while (parser.nextToken() != null) {
+                        if (parser.currentToken() == com.fasterxml.jackson.core.JsonToken.FIELD_NAME
+                                && "jobId".equals(parser.currentName())) {
+                            parser.nextToken();
+                            jobId = parser.getText();
+                            break;
+                        }
+                    }
+                }
+                assertNotNull(jobId);
+                var progress = java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "/api/jobs/" + jobId))
+                        .timeout(Duration.ofSeconds(3)).GET().build();
+                assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                    while (true) {
+                        var response = client.send(progress, java.net.http.HttpResponse.BodyHandlers.ofString());
+                        assertEquals(200, response.statusCode());
+                        if (response.body().contains("\"state\":\"COMPLETE\"")) {
+                            assertTrue(response.body().contains("\"verifiedBytes\":600000"));
+                            break;
+                        }
+                        Thread.sleep(5);
+                    }
+                });
+                assertTrue(target.commits.isVerifiedComplete(manifest.fileId()));
+                assertContent(target, manifest, original);
+            }
+        }
+    }
+
+    @Test
+    void registryCompletesOnlyAfterDhtTcpDownloadAndLocalCommit() throws Exception {
+        byte[] original = new byte[600_000];
+        new Random(91).nextBytes(original);
+        try (Node source = new Node("job-source"); Node holder = new Node("job-holder");
+             Node target = new Node("job-target"); JobRegistry registry = new JobRegistry(target.downloads)) {
+            Manifest manifest = prepare(source, original);
+            publish(source, holder, manifest);
+            target.routing.observe(holder.contact());
+            var started = registry.startDownload(manifest.fileId());
+            JobRegistry.Snapshot result = assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                while (true) {
+                    var snapshot = registry.find(started.jobId()).orElseThrow();
+                    if (snapshot.state().terminal()) {
+                        return snapshot;
+                    }
+                    Thread.sleep(5);
+                }
+            });
+            assertEquals(JobRegistry.State.COMPLETE, result.state());
+            assertEquals(manifest, result.result());
+            assertEquals(600_000L, result.fileSize());
+            assertEquals(600_000, result.verifiedBytes());
+            assertEquals(3, result.chunksDone());
+            assertEquals(3, result.chunksTotal());
+            assertTrue(target.commits.isVerifiedComplete(manifest.fileId()));
+            assertContent(target, manifest, original);
+            assertEquals(started.jobId(), registry.startDownload(manifest.fileId()).jobId());
+        }
+    }
+
+    @Test
     void findsPublishedProviderOverUdpThenDownloadsFileOverTcp() throws Exception {
         byte[] original = new byte[600_000];
         new Random(77).nextBytes(original);
@@ -166,7 +250,14 @@ class DhtDownloaderTest {
             Manifest manifest = prepare(source, original);
             publish(source, holder, manifest);
             target.routing.observe(holder.contact());
-            assertEquals(manifest, target.downloads.download(manifest.fileId()));
+            var updates = new java.util.concurrent.CopyOnWriteArrayList<DownloadProgress>();
+            assertEquals(manifest, target.downloads.download(manifest.fileId(), updates::add));
+            assertEquals(DownloadProgress.Phase.CHECKING_LOCAL, updates.getFirst().phase());
+            assertTrue(updates.stream().anyMatch(p -> p.phase() == DownloadProgress.Phase.LOOKUP));
+            assertTrue(updates.stream().anyMatch(p -> p.phase() == DownloadProgress.Phase.MANIFEST));
+            assertEquals(DownloadProgress.Phase.VERIFYING, updates.getLast().phase());
+            assertEquals(600_000, updates.getLast().verifiedBytes());
+            assertEquals(3, updates.getLast().chunksDone());
             assertTrue(target.commits.isVerifiedComplete(manifest.fileId()));
             assertContent(target, manifest, original);
         }

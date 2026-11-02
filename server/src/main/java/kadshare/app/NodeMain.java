@@ -1,6 +1,12 @@
 package kadshare.app;
 
 import kadshare.config.NodeConfig;
+import kadshare.api.ApiServer;
+import kadshare.dht.ProviderStore;
+import kadshare.protocol.tcp.ChunkClient;
+import kadshare.transfer.Downloader;
+import kadshare.transfer.DhtDownloader;
+import kadshare.transfer.JobRegistry;
 import kadshare.dht.DhtNode;
 import kadshare.dht.LookupEngine;
 import kadshare.dht.RpcClient;
@@ -16,6 +22,7 @@ import kadshare.storage.ManifestStore;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 
 public final class NodeMain {
@@ -31,39 +38,53 @@ public final class NodeMain {
             throw new IllegalStateException("Could not load or persist node ID", exception);
         }
         FileCommitService fileCommitService;
+        ManifestStore manifests;
+        ChunkStore chunks;
         TcpServer tcpServer;
         try {
-            ManifestStore manifests = new ManifestStore(config.dataDirectory());
-            ChunkStore chunks = new ChunkStore(config.dataDirectory());
+            manifests = new ManifestStore(config.dataDirectory());
+            chunks = new ChunkStore(config.dataDirectory());
             fileCommitService = recoverStorage(config.dataDirectory(), manifests, chunks);
             tcpServer = new TcpServer(config, manifests, chunks, fileCommitService);
         } catch (IOException exception) {
             throw new IllegalStateException("Could not recover local storage", exception);
         }
         RoutingTable routingTable = new RoutingTable(nodeId, config.dhtK());
-        UdpTransport transport = new UdpTransport(config, nodeId, routingTable);
+        ProviderStore providers = new ProviderStore(Duration.ofSeconds(config.providerTtlSeconds()));
+        UdpTransport transport = new UdpTransport(config, nodeId, routingTable, providers);
         RpcClient rpcClient = new RpcClient(config, nodeId, transport);
         transport.setResponseHandler(rpcClient);
         routingTable.enableProbing(rpcClient);
         LookupEngine lookup = new LookupEngine(config, nodeId, routingTable, rpcClient);
         DhtNode dhtNode = new DhtNode(config, nodeId, routingTable, rpcClient, lookup);
 
+        Downloader downloader = new Downloader(manifests, chunks, fileCommitService, new ChunkClient(config));
+        JobRegistry jobs = new JobRegistry(new DhtDownloader(nodeId, providers, lookup, downloader, fileCommitService));
+        ApiServer api = new ApiServer(config, jobs, fileCommitService,
+                () -> dhtNode.state() == DhtNode.State.JOINED);
+
         try {
             transport.start();
             tcpServer.start();
+            api.start();
         } catch (IOException exception) {
+            api.close();
+            jobs.close();
             tcpServer.close();
+            dhtNode.close();
             routingTable.close();
             rpcClient.close();
             transport.close();
             throw new IllegalStateException(
-                    "Could not start UDP/TCP listeners on ports "
-                            + config.udpPort() + "/" + config.tcpPort(),
+                    "Could not start UDP/TCP/HTTP listeners on ports "
+                            + config.udpPort() + "/" + config.tcpPort() + "/" + config.httpPort(),
                     exception);
         }
 
         Runtime.getRuntime().addShutdownHook(
                 new Thread(() -> {
+                    api.close();
+                    jobs.close();
                     tcpServer.close();
                     dhtNode.close();
                     routingTable.close();
@@ -78,12 +99,16 @@ public final class NodeMain {
         System.out.println("Listening on TCP "
                 + config.bindAddress() + ":" + config.tcpPort());
 
+        System.out.println("Listening on HTTP " + config.httpBindAddress() + ":" + config.httpPort());
+
         try {
             dhtNode.start();
             new CountDownLatch(1).await();
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
         } finally {
+            api.close();
+            jobs.close();
             tcpServer.close();
             dhtNode.close();
             routingTable.close();

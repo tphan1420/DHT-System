@@ -106,6 +106,10 @@ Manifest tối đa 524288 byte UTF-8 và có đúng sáu trường:
 
 ### 3.3 HTTP/JSON
 
+Metadata request tối đa 16 KiB. Handler HTTP có giới hạn 10 giây cho request điều khiển, sau đó đóng kết nối; job đã nhận vẫn chạy độc lập. Upload chưa được nối vào handler này; quy tắc ghi chunk của endpoint content được mô tả bên dưới.
+
+GET `/api/files/{fileId}/content` chỉ xuất bản local đã sẵn sàng, xác minh hash trước header 200 và giữ lease đọc đến khi kết thúc. Response có Content-Length, Content-Disposition filename/filename* UTF-8; đọc từng chunk, không gom toàn file vào RAM. Thiếu file trả 404, chưa sẵn sàng/hỏng trả 409. Sau header 200, lỗi chỉ đóng stream. Chuẩn bị response giới hạn 10 giây; khi xuất không có deadline tổng, mỗi lần ghi chunk giới hạn 10 giây.
+
 Response lỗi có dạng thống nhất:
 
 ```json
