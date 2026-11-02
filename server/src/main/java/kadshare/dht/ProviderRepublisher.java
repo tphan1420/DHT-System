@@ -14,6 +14,7 @@ import kadshare.model.NodeId;
 
 /** One worker republishes all verified files after each fixed delay, without locks during I/O. */
 public final class ProviderRepublisher implements AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(ProviderRepublisher.class.getName());
     private final NodeConfig config;
     private final LocalKeySource keys;
     private final ProviderStore providers;
@@ -56,15 +57,21 @@ public final class ProviderRepublisher implements AutoCloseable {
                     previous = current;
                     providers.cleanupExpired();
                     if (joined.getAsBoolean()) {
+                        int stored = 0;
                         for (FileId key : current) {
                             if (Thread.interrupted()) {
                                 throw new InterruptedException();
                             }
-                            publish(key, joined);
+                            stored += publish(key, joined);
+                        }
+                        if (!current.isEmpty()) {
+                            LOG.log(System.Logger.Level.INFO, "REPUBLISH files=" + current.size()
+                                    + " storesSucceeded=" + stored);
                         }
                     }
                 } catch (RuntimeException exception) {
-                    System.err.println("Provider republish failed: " + exception.getMessage());
+                    LOG.log(System.Logger.Level.WARNING, "REPUBLISH event=FAILED cause="
+                            + exception.getClass().getSimpleName());
                 }
             }
         } catch (InterruptedException exception) {
@@ -72,10 +79,10 @@ public final class ProviderRepublisher implements AutoCloseable {
         }
     }
 
-    private void publish(FileId fileId, BooleanSupplier joined) throws InterruptedException {
+    private int publish(FileId fileId, BooleanSupplier joined) throws InterruptedException {
         NodeId key = new NodeId(fileId.toBytes());
         if (!keys.verifiedCompleteKeys().contains(fileId) || !joined.getAsBoolean()) {
-            return;
+            return 0;
         }
         providers.publish(key, local, Duration.ofSeconds(config.providerTtlSeconds()));
         List<Contact> peers;
@@ -84,8 +91,9 @@ public final class ProviderRepublisher implements AutoCloseable {
         } catch (LookupTimeoutException exception) {
             peers = exception.partialContacts();
         } catch (IOException | TimeoutException exception) {
-            return;
+            return 0;
         }
+        int stored = 0;
         for (Contact peer : peers.stream().limit(config.dhtK()).toList()) {
             if (Thread.interrupted()) {
                 throw new InterruptedException();
@@ -95,10 +103,12 @@ public final class ProviderRepublisher implements AutoCloseable {
             }
             try {
                 rpc.store(peer, key, config.tcpPort(), config.providerTtlSeconds());
+                stored++;
             } catch (IOException | TimeoutException | KdpRemoteException exception) {
                 // One unavailable/full peer must not prevent publication to the others.
             }
         }
+        return stored;
     }
 
     @Override

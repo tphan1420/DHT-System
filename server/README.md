@@ -78,6 +78,12 @@ Theo dõi `docker compose logs -f` để xem:
 Log dùng logger chuẩn Java với thời gian và mức INFO/WARNING. Dùng Job ID để phân biệt
 các lượt tải đồng thời. File lưu local thành công và announce lên DHT là hai kết quả riêng.
 
+`LOG_LEVEL=INFO` mặc định: giữ các mốc tác vụ, thêm RPC hết retry và một dòng tổng kết
+mỗi lượt republish có file. Log dùng một dòng/sự kiện. Đặt `LOG_LEVEL=DEBUG` khi cần
+xem retry, gói UDP sai/hết slot và lỗi connection TCP; trả về INFO sau khi kiểm tra.
+Có thể dùng WARN/ERROR/OFF để lọc logger mạnh hơn; log khởi động/DHT dùng console trực tiếp
+vẫn hiển thị. Compose áp dụng thay đổi môi trường khi tạo lại container.
+
 ## Cấu trúc mã và phạm vi
 
 | Thư mục trong [kadshare/](src/main/java/kadshare/) | Nội dung |

@@ -6,6 +6,18 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class NodeConfigTest {
     @Test
+    void readsLogLevelWithQuietDefaultAndRejectsUnknownLevels() {
+        assertEquals(java.util.logging.Level.INFO, NodeConfig.logLevelFromEnvironment(Map.of()));
+        assertEquals(java.util.logging.Level.FINE, NodeConfig.logLevelFromEnvironment(Map.of("LOG_LEVEL", " debug ")));
+        assertEquals(java.util.logging.Level.WARNING, NodeConfig.logLevelFromEnvironment(Map.of("LOG_LEVEL", "WARN")));
+        assertEquals(java.util.logging.Level.WARNING, NodeConfig.logLevelFromEnvironment(Map.of("LOG_LEVEL", "WARNING")));
+        assertEquals(java.util.logging.Level.SEVERE, NodeConfig.logLevelFromEnvironment(Map.of("LOG_LEVEL", "ERROR")));
+        assertEquals(java.util.logging.Level.OFF, NodeConfig.logLevelFromEnvironment(Map.of("LOG_LEVEL", "OFF")));
+        assertThrows(IllegalArgumentException.class,
+                () -> NodeConfig.logLevelFromEnvironment(Map.of("LOG_LEVEL", "verbose")));
+    }
+
+    @Test
     void readsAndValidatesProviderRepublishInterval() {
         assertEquals(43_200, NodeConfig.fromEnvironment(Map.of()).providerRepublishSeconds());
         assertEquals(2, NodeConfig.fromEnvironment(Map.of(

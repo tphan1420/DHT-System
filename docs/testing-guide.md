@@ -325,3 +325,32 @@ không ghi nội dung hoặc tên file. Export SENT nghĩa là ghi xong response
 
 Fixture/JSON/build log nằm trong `server/target/ui-logs-smoke/` và target (Git bỏ qua).
 Container vẫn chạy để thử giao diện. Chưa chạy stress, 10–15 node hoặc benchmark log.
+
+## Log mạng tối thiểu — 02/11/2026
+
+Nhánh `feature/minimal-network-logs`. INFO giữ log tác vụ hiện có, thêm một dòng cho
+RPC hết retry và một dòng tổng kết mỗi lượt republish có file. DEBUG mới hiện retry,
+UDP malformed/hết slot/lỗi gửi và TCP connection lỗi; không ghi gói hoặc chunk thành công.
+`LOG_LEVEL` được NodeConfig đọc và NodeMain áp dụng cho logger `kadshare` cùng console handler;
+DEBUG tương ứng FINE của Java. Mỗi sự kiện logger dùng một dòng, không in stack trace/payload.
+Khởi động và DHT state dùng console trực tiếp nên không chịu bộ lọc LOG_LEVEL.
+
+- `mvn -f server/pom.xml test`: BUILD SUCCESS; 561 tests, 0 failures/errors/skipped.
+  Có test giá trị mặc định, DEBUG/WARN/ERROR/OFF và từ chối LOG_LEVEL không hợp lệ.
+- `docker compose config --quiet`, `docker compose build`: exit 0.
+- Hai container tạm dùng dữ liệu dưới `/tmp`, không publish cổng host: cùng join tới UDP
+  không có peer, gửi một datagram sai và một TCP header dở. INFO có TIMEOUT cuối cùng,
+  không có RETRY/DROP/CONNECTION_FAILED; DEBUG có cả ba loại chi tiết. HTTP vẫn trả được trang.
+- Output thực tế gồm `WARNING RPC event=TIMEOUT ... attempts=2`,
+  `FINE RPC event=RETRY`, `FINE UDP event=DROP reason=MALFORMED`,
+  `FINE TCP event=CONNECTION_FAILED ... cause=EOFException`.
+- Script smoke đầu dừng ở kiểm tra readiness vì PowerShell coi stderr của curl là lỗi kết thúc;
+  sửa script kiểm tra exit code, chạy lại smoke đạt. Không sửa cơ chế mạng để làm test qua.
+- Log/build output lưu ở `server/target/minimal-logs-*.txt` và
+  `server/target/minimal-network-logs-*.txt` (Git bỏ qua). Hai container tạm đã được dọn;
+  chưa chạy load/flood hoặc đo chi phí logging. Hết hạn TTL vẫn cần kiểm tra kết quả lookup/test,
+  không có log riêng cho từng record bị dọn.
+
+Trong `.env`, giữ LOG_LEVEL=INFO cho demo thường; bật DEBUG khi kiểm tra lỗi rồi trả về INFO.
+Permit dispatcher/TCP được trả trước khi ghi log lỗi; log không giữ khóa khi chờ console I/O.
+Tổng kết republish đếm STORE thành công, không xác nhận số replica nội dung.
