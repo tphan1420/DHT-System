@@ -60,7 +60,19 @@ public final class ChunkClient {
                 throw new IOException("Invalid GET_CHUNK response length");
             }
             KtpPayloadInputStream payload = new KtpPayloadInputStream(socket.getInputStream(), expected);
-            return destination.put(manifest, index, payload, expected);
+            try {
+                return destination.put(manifest, index, payload, expected);
+            } catch (IOException exception) {
+                if (exception.getSuppressed().length == 0) {
+                    if (payload.readFailure() != null) {
+                        throw payload.readFailure();
+                    }
+                    if (exception instanceof ChunkStore.IncomingChunkMismatchException) {
+                        throw exception;
+                    }
+                }
+                throw new LocalStorageException(exception);
+            }
         }
     }
 
@@ -95,6 +107,12 @@ public final class ChunkClient {
             long requestId = sendRequest(socket, 0x06, fileId.toBytes(), new byte[0]);
             KtpHeader response = readSuccess(socket, 0x06, requestId);
             return readAcknowledgedId(socket, response, fileId);
+        }
+    }
+
+    public static final class LocalStorageException extends IOException {
+        private LocalStorageException(IOException cause) {
+            super("Could not store downloaded chunk locally", cause);
         }
     }
 

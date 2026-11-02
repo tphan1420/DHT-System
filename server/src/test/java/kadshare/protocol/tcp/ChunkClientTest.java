@@ -261,6 +261,41 @@ class ChunkClientTest {
     }
 
     @Test
+    void distinguishesLocalWriteFailureFromPeerFailure() throws Exception {
+        Manifest manifest = oneChunk(new byte[] {1, 2, 3});
+        ChunkStore destination = new ChunkStore(temporary);
+        Files.delete(temporary.resolve("tmp"));
+        Files.writeString(temporary.resolve("tmp"), "blocker");
+        try (FakePeer peer = new FakePeer((socket, request) ->
+                reply(socket, 0x83, request.requestId(), 4, new byte[] {0, 1, 2, 3}))) {
+            assertThrows(ChunkClient.LocalStorageException.class,
+                    () -> client.getChunk(peer.address(), manifest, 0, destination));
+        }
+    }
+
+    @Test
+    void existingCorruptDestinationIsLocalFailureAndIsNotOverwritten() throws Exception {
+        byte[] bytes = {1, 2, 3};
+        Manifest manifest = oneChunk(bytes);
+        ChunkStore destination = new ChunkStore(temporary);
+        destination.put(manifest, 0, new java.io.ByteArrayInputStream(bytes), bytes.length);
+        Path target = temporary.resolve("files").resolve(manifest.fileId().hex())
+                .resolve("chunks/00000000.chunk");
+        byte[] corrupt = {1, 0, 3};
+        Files.write(target, corrupt);
+        try (FakePeer peer = new FakePeer((socket, request) ->
+                reply(socket, 0x83, request.requestId(), 4, new byte[] {0, 1, 2, 3}))) {
+            ChunkClient.LocalStorageException exception = assertThrows(ChunkClient.LocalStorageException.class,
+                    () -> client.getChunk(peer.address(), manifest, 0, destination));
+            assertInstanceOf(ChunkStore.CorruptChunkException.class, exception.getCause());
+        }
+        assertArrayEquals(corrupt, Files.readAllBytes(target));
+        try (var files = Files.list(temporary.resolve("tmp"))) {
+            assertEquals(0, files.count());
+        }
+    }
+
+    @Test
     void refusesInvalidLocalArgumentsAndCorruptSourceBeforeConnecting() throws Exception {
         Manifest manifest = oneChunk(new byte[] {1, 2, 3});
         ChunkStore source = new ChunkStore(temporary);

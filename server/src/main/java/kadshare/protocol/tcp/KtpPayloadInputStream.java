@@ -9,6 +9,7 @@ import java.util.Objects;
 final class KtpPayloadInputStream extends InputStream {
     private final InputStream input;
     private int remaining;
+    private IOException readFailure;
 
     KtpPayloadInputStream(InputStream input, int length) {
         this.input = Objects.requireNonNull(input, "input");
@@ -23,12 +24,17 @@ final class KtpPayloadInputStream extends InputStream {
         if (remaining == 0) {
             return -1;
         }
-        int value = input.read();
-        if (value < 0) {
-            throw new EOFException("Incomplete KTP payload");
+        try {
+            int value = input.read();
+            if (value < 0) {
+                throw new EOFException("Incomplete KTP payload");
+            }
+            remaining--;
+            return value;
+        } catch (IOException exception) {
+            readFailure = exception;
+            throw exception;
         }
-        remaining--;
-        return value;
     }
 
     @Override
@@ -40,12 +46,21 @@ final class KtpPayloadInputStream extends InputStream {
         if (remaining == 0) {
             return -1;
         }
-        int count = input.read(buffer, offset, Math.min(length, remaining));
-        if (count < 0) {
-            throw new EOFException("Incomplete KTP payload");
+        try {
+            int count = input.read(buffer, offset, Math.min(length, remaining));
+            if (count < 0) {
+                throw new EOFException("Incomplete KTP payload");
+            }
+            remaining -= count;
+            return count;
+        } catch (IOException exception) {
+            readFailure = exception;
+            throw exception;
         }
-        remaining -= count;
-        return count;
+    }
+
+    IOException readFailure() {
+        return readFailure;
     }
 
     void discard() throws IOException {

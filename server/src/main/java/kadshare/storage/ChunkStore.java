@@ -50,7 +50,7 @@ public final class ChunkStore {
                 copyExactly(input, output, expected);
             }
             if (!HashUtils.sha256(temporary).equals(manifest.chunkHashes().get(index))) {
-                throw new CorruptChunkException("SHA-256 chunk không khớp Manifest");
+                throw new IncomingChunkMismatchException("SHA-256 chunk không khớp Manifest");
             }
             Files.createDirectories(target.getParent());
             boolean stored = publish(temporary, target);
@@ -85,8 +85,14 @@ public final class ChunkStore {
         return bytes;
     }
 
-    public static final class CorruptChunkException extends IOException {
+    public static class CorruptChunkException extends IOException {
         private CorruptChunkException(String message) {
+            super(message);
+        }
+    }
+
+    public static final class IncomingChunkMismatchException extends CorruptChunkException {
+        private IncomingChunkMismatchException(String message) {
             super(message);
         }
     }
