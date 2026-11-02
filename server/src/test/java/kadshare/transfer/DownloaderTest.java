@@ -81,7 +81,7 @@ class DownloaderTest {
         ChunkStore chunks = new ChunkStore(root);
         FileCommitService commits = new FileCommitService(manifests, chunks, new FileStateStore(root));
         return new Store(root, manifests, chunks, commits,
-                new Downloader(manifests, chunks, commits, new ChunkClient()));
+                new Downloader(manifests, chunks, commits, new ChunkClient(), new DownloadScheduler(1, 8)));
     }
 
     private Manifest prepare(Store source, byte[] bytes) throws Exception {
@@ -137,6 +137,48 @@ class DownloaderTest {
         Path result = Files.createTempFile(temporary, "result-", ".bin");
         Files.write(result, assembled.toByteArray());
         assertEquals(manifest.fileId().hex(), HashUtils.sha256(result));
+    }
+
+    @Test
+    void progressCountsRecheckedLocalChunkAndOnlySuccessfulNetworkChunks() throws Exception {
+        Store source = store("progress-source");
+        Store destination = store("progress-target");
+        Manifest manifest = prepare(source, bytes());
+        destination.manifests().put(manifest);
+        byte[] first = source.chunks().readVerified(manifest, 0);
+        destination.chunks().put(manifest, 0, new ByteArrayInputStream(first), first.length);
+        Files.delete(chunkPath(source, manifest, 0));
+        Files.delete(chunkPath(source, manifest, 2));
+        var updates = new java.util.concurrent.CopyOnWriteArrayList<DownloadProgress>();
+        try (TcpServer server = server(source)) {
+            assertThrows(KtpRemoteException.class, () -> destination.downloader().download(
+                    List.of(address(server)), manifest.fileId(), updates::add));
+        }
+        var last = updates.getLast();
+        assertEquals(2, last.chunksDone());
+        assertEquals(524_288, last.verifiedBytes());
+        assertEquals(3, last.chunksTotal());
+        assertEquals(600_000L, last.fileSize());
+        assertTrue(updates.stream().noneMatch(p -> p.phase() == DownloadProgress.Phase.VERIFYING));
+        assertFalse(destination.commits().isVerifiedComplete(manifest.fileId()));
+    }
+
+    @Test
+    void verifiedCacheAndEmptyFileReportMeasuredTotalsWithoutNetwork() throws Exception {
+        Store destination = store("cached-progress");
+        Manifest manifest = prepare(destination, bytes());
+        var updates = new java.util.ArrayList<DownloadProgress>();
+        var unavailable = new InetSocketAddress("127.0.0.1", freePort());
+        assertEquals(manifest, destination.downloader().download(
+                List.of(unavailable), manifest.fileId(), updates::add));
+        assertEquals(600_000, updates.getLast().verifiedBytes());
+        assertEquals(3, updates.getLast().chunksDone());
+        Manifest empty = prepare(destination, new byte[0]);
+        updates.clear();
+        destination.downloader().download(List.of(unavailable), empty.fileId(), updates::add);
+        assertEquals(0L, updates.getLast().fileSize());
+        assertEquals(0, updates.getLast().chunksTotal());
+        assertEquals(0, updates.getLast().verifiedBytes());
     }
 
     @Test

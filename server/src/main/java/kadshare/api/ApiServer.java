@@ -1,390 +1,369 @@
 package kadshare.api;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.JsonGenerator;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import kadshare.config.NodeConfig;
 import kadshare.model.FileId;
 import kadshare.model.Manifest;
+import kadshare.storage.FileCommitService;
+import kadshare.storage.ChunkStore;
+import kadshare.storage.FileVerifier;
 import kadshare.storage.StorageFullException;
-import kadshare.transfer.ProviderPublisher;
-import kadshare.transfer.UploadService;
-
-import java.io.ByteArrayOutputStream;
-import java.io.EOFException;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.URLDecoder;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Comparator;
-import java.util.HashMap;
 import java.util.Map;
+import java.nio.charset.StandardCharsets;
+import kadshare.transfer.JobRegistry;
+import kadshare.transfer.UploadService;
+import kadshare.transfer.ProviderPublisher;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.NoSuchFileException;
+import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
-/** HTTP owns staging and job lifetime. No application lock is held across disk/network I/O. */
 public final class ApiServer implements AutoCloseable {
     static {
-        // JDK HttpServer otherwise drains an unread rejected body on close, which can block forever.
-        // This node owns its HTTP server; discard the connection instead of draining untrusted input.
+        // Do not drain a rejected upload body: an untrusted sender may never finish it.
         System.setProperty("sun.net.httpserver.drainAmount", "0");
         System.setProperty("sun.net.httpserver.maxReqTime", "600");
-        System.setProperty("sun.net.httpserver.maxRspTime", "30");
     }
-    private static final JsonFactory JSON = new JsonFactory();
-    private final NodeConfig config;
-    private final UploadService uploads;
-    private final ProviderPublisher publisher;
-    private final BooleanSupplier ready;
-    private final HttpServer server;
-    private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
-    private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(
-            Thread.ofPlatform().daemon().name("http-upload-watchdog").factory());
-    private final Map<UUID, Job> jobs = new HashMap<>();
-    private final Map<HttpExchange, Reception> receptions = new ConcurrentHashMap<>();
-    private final Map<Path, Job> ownedDirectories = new ConcurrentHashMap<>();
-    private int active;
+    private final InetSocketAddress address;
+    private final JobRegistry jobs;
+    private final FileCommitService commits;
+    private final BooleanSupplier networkReady;
+    private final ExecutorService handlers = Executors.newVirtualThreadPerTaskExecutor();
+    private final ScheduledExecutorService deadlines = Executors.newSingleThreadScheduledExecutor(
+            Thread.ofPlatform().daemon(true).name("kadshare-http-deadline").factory());
+    private final int timeoutMillis;
+    private HttpServer server;
     private boolean closed;
+    private UploadApiHandler uploads;
 
-    public ApiServer(NodeConfig config, UploadService uploads, ProviderPublisher publisher,
-                     BooleanSupplier ready) throws IOException {
-        this.config = config;
-        this.uploads = uploads;
-        this.publisher = publisher;
-        this.ready = ready;
-        server = HttpServer.create(new InetSocketAddress(config.httpBindAddress(), config.httpPort()), 0);
-        server.setExecutor(workers);
-        server.createContext("/api/", this::handle);
-        server.createContext("/", this::serveWeb);
+    public ApiServer(NodeConfig config, JobRegistry jobs, FileCommitService commits,
+                     BooleanSupplier networkReady) {
+        this(new InetSocketAddress(config.httpBindAddress(), config.httpPort()), jobs, commits, networkReady);
     }
 
-    private void serveWeb(HttpExchange exchange) throws IOException {
-        try (exchange) {
-            String method = exchange.getRequestMethod();
-            if (!method.equals("GET") && !method.equals("HEAD")) {
-                exchange.getResponseHeaders().set("Allow", "GET, HEAD");
-                sendError(exchange, 405, "METHOD_NOT_ALLOWED");
-                return;
-            }
-            // A fixed allowlist prevents URL paths from exposing storage or other classpath files.
-            String path = exchange.getRequestURI().getPath();
-            String asset;
-            String contentType;
-            switch (path) {
-                case "/", "/index.html" -> {
-                    asset = "index.html";
-                    contentType = "text/html; charset=utf-8";
-                }
-                case "/styles.css" -> {
-                    asset = "styles.css";
-                    contentType = "text/css; charset=utf-8";
-                }
-                case "/app.js" -> {
-                    asset = "app.js";
-                    contentType = "text/javascript; charset=utf-8";
-                }
-                default -> {
-                    sendError(exchange, 404, "NOT_FOUND");
-                    return;
-                }
-            }
-            try (InputStream input = ApiServer.class.getResourceAsStream("/web/" + asset)) {
-                if (input == null) {
-                    sendError(exchange, 500, "WEB_ASSET_UNAVAILABLE");
-                    return;
-                }
-                byte[] bytes = input.readAllBytes();
-                var headers = exchange.getResponseHeaders();
-                headers.set("Content-Type", contentType);
-                headers.set("Content-Length", Integer.toString(bytes.length));
-                headers.set("Cache-Control", "no-store");
-                headers.set("X-Content-Type-Options", "nosniff");
-                headers.set("Content-Security-Policy", "default-src 'self'; style-src 'self'; "
-                        + "script-src 'self'; object-src 'none'; base-uri 'none'");
-                if (method.equals("HEAD")) {
-                    exchange.sendResponseHeaders(200, -1);
-                } else {
-                    exchange.sendResponseHeaders(200, bytes.length);
-                    exchange.getResponseBody().write(bytes);
-                }
-            }
+    public ApiServer(NodeConfig config, JobRegistry jobs, FileCommitService commits,
+                     BooleanSupplier networkReady, UploadService uploadService,
+                     ProviderPublisher publisher) {
+        this(config, jobs, commits, networkReady);
+        uploads = new UploadApiHandler(config, uploadService, publisher, networkReady);
+    }
+
+    ApiServer(InetSocketAddress address, JobRegistry jobs, FileCommitService commits,
+              BooleanSupplier networkReady) {
+        this(address, jobs, commits, networkReady, 10_000);
+    }
+
+    ApiServer(InetSocketAddress address, JobRegistry jobs, FileCommitService commits,
+              BooleanSupplier networkReady, int timeoutMillis) {
+        if (timeoutMillis < 1) throw new IllegalArgumentException("Timeout must be positive");
+        this.timeoutMillis = timeoutMillis;
+        this.address = Objects.requireNonNull(address, "address");
+        this.jobs = Objects.requireNonNull(jobs, "jobs");
+        this.commits = Objects.requireNonNull(commits, "commits");
+        this.networkReady = Objects.requireNonNull(networkReady, "networkReady");
+    }
+
+    public synchronized void start() throws IOException {
+        if (closed || server != null) {
+            throw new IllegalStateException("HTTP server cannot start again");
         }
+        server = HttpServer.create(address, 0);
+        server.createContext("/", this::handle);
+        server.setExecutor(handlers);
+        server.start();
     }
 
-    public void start() {
-        server.start();
-        watchdog.scheduleAtFixedRate(this::expireReceptions, 100, 100, TimeUnit.MILLISECONDS);
+    public synchronized int localPort() {
+        if (server == null) throw new IllegalStateException("HTTP server has not started");
+        return server.getAddress().getPort();
     }
 
     private void handle(HttpExchange exchange) throws IOException {
-        try (exchange) {
-          try {
-            String path = exchange.getRequestURI().getPath();
-            if (path.equals("/api/uploads")) {
-                if (!exchange.getRequestMethod().equals("POST")) throw new ApiError(405, "METHOD_NOT_ALLOWED");
-                receive(exchange);
-            } else if (path.startsWith("/api/jobs/")) {
-                if (!exchange.getRequestMethod().equals("GET")) throw new ApiError(405, "METHOD_NOT_ALLOWED");
-                UUID id;
-                try {
-                    String value = path.substring("/api/jobs/".length());
-                    id = UUID.fromString(value);
-                    if (!id.toString().equals(value)) throw new IllegalArgumentException();
-                } catch (IllegalArgumentException failure) {
-                    throw new ApiError(400, "INVALID_JOB_ID");
-                }
-                Job job;
-                synchronized (this) { job = jobs.get(id); }
-                if (job == null) throw new ApiError(404, "JOB_NOT_FOUND");
-                send(exchange, 200, job.json());
-            } else {
-                throw new ApiError(404, "NOT_FOUND");
-            }
-          } catch (ApiError failure) {
-              sendError(exchange, failure.status, failure.getMessage());
-          }
+        // Upload owns a streaming-body deadline, independent of short control requests.
+        if (uploads != null && exchange.getRequestURI().getRawPath().equals("/api/uploads")) {
+            uploads.handleUpload(exchange);
+            return;
+        }
+        Thread handler = Thread.currentThread();
+        var deadline = deadlines.schedule(handler::interrupt, timeoutMillis, TimeUnit.MILLISECONDS);
+        try {
+            handleRequest(exchange, () -> deadline.cancel(false));
+        } finally {
+            deadline.cancel(false);
+            exchange.close();
         }
     }
 
-    private void receive(HttpExchange exchange) throws IOException {
-        Path directory = null;
-        Job job = null;
-        boolean submitted = false;
+    private void handleRequest(HttpExchange exchange, Runnable beginStreaming) throws IOException {
+        Response response;
         try {
-            if (!ready.getAsBoolean()) throw new ApiError(503, "DHT_NOT_READY");
-            var lengths = exchange.getRequestHeaders().get("Content-Length");
-            if (lengths == null) throw new ApiError(411, "LENGTH_REQUIRED");
-            if (lengths.size() != 1 || !lengths.getFirst().matches("[0-9]+")
-                    || exchange.getRequestHeaders().containsKey("Transfer-Encoding")) {
-                throw new ApiError(400, "INVALID_LENGTH");
+            response = route(exchange);
+        } catch (RequestError error) {
+            response = error(error.status, error.code, error.getMessage());
+        } catch (NoSuchElementException exception) {
+            response = error(404, "NOT_FOUND", "Job not found");
+        } catch (NoSuchFileException exception) {
+            response = error(404, "NOT_FOUND", "Local file data not found");
+        } catch (FileCommitService.FileNotReadyException exception) {
+            response = error(409, "FILE_NOT_READY", "Local file is not verified complete");
+        } catch (ChunkStore.CorruptChunkException | FileVerifier.FileHashMismatchException exception) {
+            response = error(409, "LOCAL_DATA_INVALID", "Local file failed integrity checks");
+        } catch (IllegalArgumentException exception) {
+            response = error(400, "BAD_REQUEST", "Invalid request");
+        } catch (IllegalStateException exception) {
+            response = error(409, "INVALID_TRANSFER_STATE", "Job cannot perform this action");
+        } catch (FileCommitService.CommitInProgressException exception) {
+            response = error(409, "FILE_BUSY", "File verification is already in progress");
+        } catch (StorageFullException exception) {
+            response = error(507, "STORAGE_FULL", "Local storage is full");
+        } catch (IOException exception) {
+            response = error(500, "IO_ERROR", "Could not access local data");
+        } catch (RuntimeException exception) {
+            response = error(500, "INTERNAL_ERROR", "Request could not be completed");
+        }
+        try (exchange; var content = response.content()) {
+            if (content != null) {
+                beginStreaming.run();
+                sendContent(exchange, content);
+                return;
             }
-            long size;
-            try { size = Long.parseLong(lengths.getFirst()); }
-            catch (NumberFormatException failure) { throw new ApiError(413, "TOO_LARGE"); }
-            if (size > Manifest.MAX_FILE_SIZE) throw new ApiError(413, "TOO_LARGE");
-            String name = decodeName(exchange.getRequestHeaders().getFirst("X-File-Name"));
-            job = reserve(size);
-            Path staging = config.dataDirectory().resolve("staging");
-            Files.createDirectories(staging);
-            directory = Files.createTempDirectory(staging, "upload-");
-            Path source = directory.resolve("source");
-            Reception reception = new Reception();
-            receptions.put(exchange, reception);
-            try (OutputStream output = Files.newOutputStream(source)) {
-                byte[] buffer = new byte[8192];
-                long remaining = size;
-                while (remaining > 0) {
-                    int count;
-                    try {
-                        count = exchange.getRequestBody().read(buffer, 0, (int) Math.min(buffer.length, remaining));
-                    } catch (IOException failure) {
-                        EOFException incomplete = new EOFException("Incomplete upload");
-                        incomplete.initCause(failure);
-                        throw incomplete;
-                    }
-                    if (count < 0) throw new EOFException("Incomplete upload");
-                    reception.progress = System.nanoTime();
-                    output.write(buffer, 0, count);
-                    remaining -= count;
+            exchange.getResponseHeaders().set("Content-Type", response.contentType());
+            exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+            if (!response.contentType().startsWith("application/json")) {
+                exchange.getResponseHeaders().set("Content-Security-Policy",
+                        "default-src 'self'; connect-src 'self'; style-src 'self'; script-src 'self'; "
+                                + "object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+            }
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Connection", "close");
+            boolean head = exchange.getRequestMethod().equals("HEAD");
+            exchange.getResponseHeaders().set("Content-Length", Integer.toString(response.bytes().length));
+            exchange.sendResponseHeaders(response.status(), head ? -1 : response.bytes().length);
+            if (!head) exchange.getResponseBody().write(response.bytes());
+        }
+    }
+
+    private Response route(HttpExchange exchange) throws IOException {
+        String path = exchange.getRequestURI().getRawPath();
+        Map<String, String> assets = Map.of("/", "index.html", "/index.html", "index.html",
+                "/app.js", "app.js", "/styles.css", "styles.css");
+        String asset = assets.get(path);
+        if (asset != null) {
+            if (!exchange.getRequestMethod().equals("GET") && !exchange.getRequestMethod().equals("HEAD")) {
+                exchange.getResponseHeaders().set("Allow", "GET, HEAD");
+                throw new RequestError(405, "METHOD_NOT_ALLOWED", "Expected GET or HEAD");
+            }
+            requireEmpty(exchange);
+            try (var input = ApiServer.class.getResourceAsStream("/web/" + asset)) {
+                if (input == null) throw new IOException("Web asset not packaged");
+                String type = asset.endsWith(".js") ? "text/javascript; charset=utf-8"
+                        : asset.endsWith(".css") ? "text/css; charset=utf-8" : "text/html; charset=utf-8";
+                byte[] bytes = input.readNBytes(262145);
+                if (bytes.length > 262144) throw new IOException("Web asset too large");
+                return new Response(200, bytes, null, type);
+            }
+        }
+        if (path.equals("/api/downloads")) {
+            requireMethod(exchange, "POST");
+            String type = exchange.getRequestHeaders().getFirst("Content-Type");
+            if (type == null || !type.split(";", 2)[0].trim().equalsIgnoreCase("application/json")) {
+                throw new RequestError(415, "UNSUPPORTED_MEDIA_TYPE", "Expected application/json");
+            }
+            FileId id;
+            try {
+                id = ApiJsonCodec.downloadRequest(readMetadata(exchange));
+            } catch (IOException exception) {
+                throw new RequestError(400, "BAD_REQUEST", "Invalid UTF-8 JSON");
+            }
+            Manifest local = verifiedLocal(id);
+            if (local == null) requireNetwork();
+            var job = jobs.requestDownload(id, local);
+            return job(job.state() == JobRegistry.State.COMPLETE ? 200 : 202, job);
+        }
+        String[] parts = path.split("/", -1);
+        if (parts.length == 5 && parts[1].equals("api") && parts[2].equals("files")
+                && parts[4].equals("content")) {
+            requireMethod(exchange, "GET");
+            requireEmpty(exchange);
+            FileId id = new FileId(parts[3]);
+            return new Response(200, null, commits.openVerifiedRead(id));
+        }
+        if (parts.length >= 4 && parts[1].equals("api") && parts[2].equals("jobs")) {
+            UUID id = parseJobId(parts[3]);
+            if (parts.length == 4) {
+                requireMethod(exchange, "GET");
+                requireEmpty(exchange);
+                byte[] upload = uploads == null ? null : uploads.findJob(id);
+                if (upload != null) return new Response(200, upload);
+                return job(200, jobs.find(id).orElseThrow());
+            }
+            if (parts.length == 5 && (parts[4].equals("cancel") || parts[4].equals("resume"))) {
+                requireMethod(exchange, "POST");
+                requireEmpty(exchange);
+                if (uploads != null && uploads.containsJob(id)) {
+                    throw new RequestError(409, "UNSUPPORTED_JOB_ACTION",
+                            "Cancel/resume is only supported for download jobs");
                 }
+                if (parts[4].equals("cancel")) {
+                    var cancelled = jobs.cancel(id);
+                    return job(cancelled.state().terminal() ? 200 : 202, cancelled);
+                }
+                var previous = jobs.find(id).orElseThrow();
+                if (previous.state() != JobRegistry.State.FAILED
+                        && previous.state() != JobRegistry.State.CANCELLED) {
+                    throw new IllegalStateException("Job cannot resume");
+                }
+                if (verifiedLocal(previous.fileId()) == null) requireNetwork();
+                return job(202, jobs.resume(id));
+            }
+        }
+        throw new RequestError(404, "NOT_FOUND", "Endpoint not found");
+    }
+
+    private void sendContent(HttpExchange exchange, FileCommitService.ReadLease content) throws IOException {
+        Manifest manifest = content.manifest();
+        var headers = exchange.getResponseHeaders();
+        headers.set("Content-Type", "application/octet-stream");
+        headers.set("Content-Disposition", contentDisposition(manifest.fileName()));
+        headers.set("Content-Length", Long.toString(manifest.fileSize()));
+        headers.set("Cache-Control", "no-store");
+        headers.set("Connection", "close");
+        exchange.sendResponseHeaders(200, manifest.fileSize() == 0 ? -1 : manifest.fileSize());
+        for (int index = 0; index < manifest.chunkCount(); index++) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new java.io.InterruptedIOException("File export interrupted");
+            }
+            byte[] bytes = content.readChunk(index);
+            Thread handler = Thread.currentThread();
+            var writeDeadline = deadlines.schedule(handler::interrupt, timeoutMillis, TimeUnit.MILLISECONDS);
+            try {
+                exchange.getResponseBody().write(bytes);
             } finally {
-                receptions.remove(exchange);
-            }
-            Path ownedDirectory = directory;
-            Job ownedJob = job;
-            byte[] accepted = job.json();
-            synchronized (this) {
-                if (closed) throw new ApiError(503, "STOPPING");
-                ownedDirectories.put(ownedDirectory, ownedJob);
-                workers.submit(() -> process(ownedJob, ownedDirectory, name));
-                submitted = true;
-            }
-            exchange.getResponseHeaders().set("Location", "/api/jobs/" + job.id);
-            send(exchange, 202, accepted);
-        } catch (ApiError failure) {
-            sendError(exchange, failure.status, failure.getMessage());
-        } catch (IOException failure) {
-            sendError(exchange, failure instanceof EOFException ? 400
-                    : StorageFullException.isStorageFull(failure) ? 507 : 500,
-                    failure instanceof EOFException ? "INCOMPLETE_UPLOAD" : "IO_ERROR");
-        } catch (IllegalArgumentException failure) {
-            sendError(exchange, 400, "INVALID_FILE_NAME");
-        } finally {
-            if (!submitted && job != null) {
-                if (directory != null) ownedDirectories.remove(directory);
-                try { if (directory != null) deleteTree(directory); }
-                finally { synchronized (this) { jobs.remove(job.id); active--; } }
+                writeDeadline.cancel(false);
             }
         }
     }
 
-    private synchronized Job reserve(long size) {
-        if (closed || active >= config.maxInboundTransfers() || jobs.size() >= 1024) {
-            throw new ApiError(503, "UPLOAD_CAPACITY");
+    static String contentDisposition(String fileName) {
+        StringBuilder safe = new StringBuilder();
+        for (int index = 0; index < fileName.length(); index++) {
+            char character = fileName.charAt(index);
+            safe.append(Character.isISOControl(character) || "<>:\"/\\|?*".indexOf(character) >= 0
+                    ? '_' : character);
         }
-        Job job = new Job(size);
-        jobs.put(job.id, job);
-        active++;
-        return job;
+        String name = safe.toString().strip();
+        while (name.endsWith(".")) name = name.substring(0, name.length() - 1).stripTrailing();
+        if (name.isEmpty()) name = "download.bin";
+        StringBuilder ascii = new StringBuilder();
+        for (int index = 0; index < name.length(); index++) {
+            char character = name.charAt(index);
+            ascii.append(character >= 32 && character <= 126 ? character : '_');
+        }
+        StringBuilder encoded = new StringBuilder();
+        char[] hex = "0123456789ABCDEF".toCharArray();
+        for (byte value : name.getBytes(StandardCharsets.UTF_8)) {
+            int unsigned = Byte.toUnsignedInt(value);
+            encoded.append('%').append(hex[unsigned >>> 4]).append(hex[unsigned & 15]);
+        }
+        return "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + encoded;
     }
 
-    private void process(Job job, Path directory, String name) {
+    private Manifest verifiedLocal(FileId id) throws IOException {
         try {
-            synchronized (job) { job.state = "PROCESSING"; }
-            Manifest manifest = uploads.store(directory.resolve("source"), name, directory.resolve("chunks"));
-            synchronized (job) { job.manifest = manifest; }
-            ProviderPublisher.Result result = publisher.publish(manifest.fileId());
-            synchronized (job) { job.announce = result; job.state = "COMPLETE"; }
-        } catch (InterruptedException failure) {
-            Thread.currentThread().interrupt();
-            job.fail("CANCELLED");
-        } catch (IOException | RuntimeException failure) {
-            job.fail(failure instanceof IOException io && StorageFullException.isStorageFull(io)
-                    ? "STORAGE_FULL" : "IO_ERROR");
-        } finally {
-            try { deleteTree(directory); }
-            catch (IOException failure) { job.fail("STAGING_CLEANUP_FAILED"); }
-            finally {
-                ownedDirectories.remove(directory);
-                synchronized (this) { active--; }
-            }
+            return commits.commit(id);
+        } catch (NoSuchFileException exception) {
+            return null;
         }
     }
 
-    static String decodeName(String encoded) {
-        if (encoded == null || encoded.length() > 255 * 3) throw new IllegalArgumentException("Missing/large name");
-        String name = URLDecoder.decode(encoded.replace("+", "%2B"), StandardCharsets.UTF_8);
-        // URLDecoder replaces invalid UTF-8; validate the percent-decoded octets strictly first.
-        ByteArrayOutputStream octets = new ByteArrayOutputStream();
-        for (int i = 0; i < encoded.length(); i++) {
-            char c = encoded.charAt(i);
-            if (c == '%') {
-                if (i + 2 >= encoded.length()) throw new IllegalArgumentException("Invalid escape");
-                octets.write(Integer.parseInt(encoded.substring(i + 1, i + 3), 16));
-                i += 2;
-            } else {
-                if (c > 127) throw new IllegalArgumentException("Name must be percent encoded");
-                octets.write(c);
-            }
-        }
-        try {
-            StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(octets.toByteArray()));
-        } catch (CharacterCodingException failure) { throw new IllegalArgumentException("Invalid UTF-8", failure); }
-        new Manifest(1, new FileId(FileId.EMPTY_SHA256), 0, Manifest.CHUNK_SIZE, java.util.List.of(), name);
-        return name;
-    }
-
-    private void expireReceptions() {
-        long now = System.nanoTime();
-        receptions.forEach((exchange, reception) -> {
-            if (now - reception.progress > TimeUnit.MILLISECONDS.toNanos(config.tcpReadTimeoutMs())
-                    || now - reception.started > TimeUnit.MINUTES.toNanos(10)) exchange.close();
-        });
-    }
-
-    private static void deleteTree(Path directory) throws IOException {
-        try (var paths = Files.walk(directory)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+    private void requireNetwork() {
+        if (!networkReady.getAsBoolean()) {
+            throw new RequestError(503, "DHT_UNAVAILABLE", "DHT is not ready for network downloads");
         }
     }
 
-    private static void send(HttpExchange exchange, int status, byte[] bytes) throws IOException {
-        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
-        exchange.sendResponseHeaders(status, bytes.length);
-        exchange.getResponseBody().write(bytes);
-    }
-
-    private static void sendError(HttpExchange exchange, int status, String code) throws IOException {
-        exchange.getResponseHeaders().set("Connection", "close");
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (JsonGenerator json = JSON.createGenerator(bytes)) {
-            json.writeStartObject();
-            json.writeNumberField("status", status);
-            json.writeStringField("error", code);
-            json.writeStringField("message", code);
-            json.writeEndObject();
+    private byte[] readMetadata(HttpExchange exchange) throws IOException {
+        String length = exchange.getRequestHeaders().getFirst("Content-Length");
+        if (length != null && Long.parseLong(length) > ApiJsonCodec.MAX_METADATA_BYTES) {
+            throw new RequestError(413, "PAYLOAD_TOO_LARGE", "Metadata exceeds 16 KiB");
         }
-        send(exchange, status, bytes.toByteArray());
+        byte[] bytes = exchange.getRequestBody().readNBytes(ApiJsonCodec.MAX_METADATA_BYTES + 1);
+        if (bytes.length > ApiJsonCodec.MAX_METADATA_BYTES) {
+            throw new RequestError(413, "PAYLOAD_TOO_LARGE", "Metadata exceeds 16 KiB");
+        }
+        return bytes;
     }
 
-    @Override public void close() {
-        synchronized (this) { if (closed) return; closed = true; }
-        server.stop(0);
-        receptions.keySet().forEach(HttpExchange::close);
-        watchdog.shutdownNow();
-        workers.shutdownNow();
-        workers.close();
-        // A submitted task can be cancelled before its virtual thread starts its finally block.
-        ownedDirectories.forEach((directory, job) -> {
-            try { deleteTree(directory); job.fail("CANCELLED"); }
-            catch (IOException failure) { job.fail("STAGING_CLEANUP_FAILED"); }
-        });
-        ownedDirectories.clear();
+    private void requireEmpty(HttpExchange exchange) throws IOException {
+        if (exchange.getRequestBody().read() != -1) {
+            throw new RequestError(400, "BAD_REQUEST", "Expected an empty body");
+        }
     }
 
-    private static final class Reception {
-        final long started = System.nanoTime();
-        volatile long progress = started;
+    private static UUID parseJobId(String value) {
+        UUID id = UUID.fromString(value);
+        if (!id.toString().equals(value)) throw new IllegalArgumentException("Invalid UUID");
+        return id;
     }
 
-    private static final class ApiError extends RuntimeException {
-        final int status;
-        ApiError(int status, String code) { super(code); this.status = status; }
+    private static void requireMethod(HttpExchange exchange, String expected) {
+        if (!exchange.getRequestMethod().equals(expected)) {
+            exchange.getResponseHeaders().set("Allow", expected);
+            throw new RequestError(405, "METHOD_NOT_ALLOWED", "Expected " + expected);
+        }
     }
 
-    private static final class Job {
-        final UUID id = UUID.randomUUID();
-        final long size;
-        String state = "QUEUED";
-        String error;
-        Manifest manifest;
-        ProviderPublisher.Result announce = new ProviderPublisher.Result("NOT_STARTED", 0, 0, null);
-        Job(long size) { this.size = size; }
-        synchronized void fail(String code) { state = "FAILED"; error = code; }
-        synchronized byte[] json() throws IOException {
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            try (JsonGenerator json = JSON.createGenerator(bytes)) {
-                json.writeStartObject();
-                json.writeStringField("jobId", id.toString());
-                json.writeStringField("kind", "UPLOAD");
-                json.writeStringField("state", state);
-                json.writeStringField("fileId", manifest == null ? null : manifest.fileId().hex());
-                json.writeNumberField("fileSize", size);
-                json.writeBooleanField("localStored", manifest != null);
-                json.writeNumberField("verifiedBytes", manifest == null ? 0 : size);
-                json.writeNumberField("chunksDone", manifest == null ? 0 : manifest.chunkCount());
-                json.writeNumberField("chunksTotal", (size + Manifest.CHUNK_SIZE - 1) / Manifest.CHUNK_SIZE);
-                json.writeStringField("announceState", announce.state());
-                json.writeNumberField("announceAttempted", announce.attempted());
-                json.writeNumberField("announceSucceeded", announce.succeeded());
-                json.writeStringField("announceError", announce.error());
-                json.writeNumberField("replicaTarget", 3);
-                json.writeNumberField("replicaSucceeded", 0);
-                json.writeArrayFieldStart("replicaNodeIds"); json.writeEndArray();
-                json.writeStringField("replicationState", "NOT_STARTED");
-                json.writeFieldName("error");
-                if (error == null) json.writeNull();
-                else {
-                    json.writeStartObject(); json.writeStringField("code", error);
-                    json.writeStringField("message", error); json.writeEndObject();
-                }
-                json.writeEndObject();
-            }
-            return bytes.toByteArray();
+    private static Response job(int status, JobRegistry.Snapshot job) throws IOException {
+        return new Response(status, ApiJsonCodec.job(job));
+    }
+
+    private static Response error(int status, String code, String message) throws IOException {
+        return new Response(status, ApiJsonCodec.error(status, code, message));
+    }
+
+    @Override
+    public void close() {
+        HttpServer stopping;
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+            stopping = server;
+        }
+        if (stopping != null) stopping.stop(0);
+        if (uploads != null) uploads.close();
+        deadlines.shutdownNow();
+        handlers.shutdownNow();
+        handlers.close();
+        deadlines.close();
+    }
+
+    private record Response(int status, byte[] bytes, FileCommitService.ReadLease content, String contentType) {
+        private Response(int status, byte[] bytes) {
+            this(status, bytes, null, "application/json; charset=utf-8");
+        }
+
+        private Response(int status, byte[] bytes, FileCommitService.ReadLease content) {
+            this(status, bytes, content, "application/octet-stream");
+        }
+    }
+
+    private static final class RequestError extends RuntimeException {
+        private final int status;
+        private final String code;
+
+        private RequestError(int status, String code, String message) {
+            super(message);
+            this.status = status;
+            this.code = code;
         }
     }
 }

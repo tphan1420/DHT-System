@@ -32,15 +32,15 @@
       <a class="nav-item" href="#peers"><svg><use href="#i-nodes"/></svg>Mạng ngang hàng</a>
     </nav>
     <div class="sidebar-bottom">
-      <div class="node-card"><span class="node-indicator"></span><strong>Chưa có trạng thái node</strong><p>Chưa tích hợp API trạng thái node.</p><span class="node-id">NODE ID <span>—</span></span></div>
+      <div class="node-card"><span class="node-indicator"></span><strong>Trạng thái mạng chưa đồng bộ</strong><p>Trạng thái DHT sẽ hiển thị khi thông tin mạng được đồng bộ.</p><span class="node-id">NODE ID <span>—</span></span></div>
       <div class="sidebar-caption">Phi tập trung. Kết nối trực tiếp.<br><span>Network Programming · PTIT</span></div>
     </div>
   </aside>
 
   <div class="main-shell">
-    <header class="topbar"><div class="breadcrumb">Không gian làm việc <span>/</span> <strong id="breadcrumb-current">File của tôi</strong></div><span class="preview-badge"><span></span>Upload qua node</span></header>
+    <header class="topbar"><div class="breadcrumb">Không gian làm việc <span>/</span> <strong id="breadcrumb-current">File của tôi</strong></div><span class="preview-badge"><span></span>Upload và download qua node</span></header>
     <main>
-      <div class="preview-notice"><svg><use href="#i-info"/></svg><p>Chọn file rồi bấm Gửi lên node để upload. Xem kết quả trong Tác vụ. Tải xuống và thông tin mạng chưa được tích hợp.</p></div>
+      <div class="preview-notice"><svg><use href="#i-info"/></svg><p>Chọn file để upload hoặc nhập File ID để tải xuống. Theo dõi kết quả trong Tác vụ.</p></div>
 
       <section id="view-files" class="view" aria-labelledby="files-heading">
         <div class="page-heading"><div><p class="eyebrow">YOUR FILES, YOUR NETWORK</p><h1 id="files-heading">Kho file của bạn</h1><p>Chia sẻ trực tiếp giữa các node. Không cần máy chủ trung tâm.</p></div><button class="button primary" id="add-file"><svg><use href="#i-plus"/></svg>Thêm file</button></div>
@@ -52,23 +52,31 @@
 
         <div class="actions-grid">
           <article class="panel upload-panel"><div class="panel-heading"><span class="section-icon violet"><svg><use href="#i-upload"/></svg></span><div><h2>Chia sẻ file</h2><p>Thêm file từ máy tính vào node của bạn.</p></div></div>
-            <div id="drop-zone" class="drop-zone"><span class="upload-illustration"><svg><use href="#i-upload"/></svg></span><h3>Kéo thả file vào đây</h3><p>hoặc <button class="text-button" id="choose-file">chọn từ máy tính</button></p><small>Tối đa 1 GiB / file</small></div>
+            <div id="drop-zone" class="drop-zone"><span class="upload-illustration"><svg><use href="#i-upload"/></svg></span><h3>Kéo thả file vào đây</h3><p>hoặc <button class="text-button" id="choose-file">chọn từ máy tính</button></p><small>Tối đa 1 GiB / file · Chưa gửi dữ liệu</small></div>
             <input id="file-input" class="visually-hidden" type="file" multiple aria-label="Chọn file để chia sẻ">
             <ul id="selected-files" class="selected-files" aria-label="File đã chọn trên máy tính"></ul>
             <div class="panel-footer"><span><span class="tiny-dot"></span>Chỉ gửi khi bạn bấm nút</span><button id="upload-files" class="button small" type="button" disabled>Gửi lên node</button></div>
           </article>
           <article class="panel download-panel"><div class="panel-heading"><span class="section-icon blue"><svg><use href="#i-download"/></svg></span><div><h2>Tải từ mạng</h2><p>Bạn có File ID? Bắt đầu từ đây.</p></div></div>
-            <form id="download-form" novalidate><label for="file-id">FILE ID</label><textarea id="file-id" rows="3" placeholder="Dán File ID gồm 64 ký tự hex…" spellcheck="false" autocomplete="off" aria-describedby="id-hint id-feedback"></textarea><p id="id-hint" class="field-hint">File ID là SHA-256 của nội dung, không phải tên file.</p><p id="id-feedback" class="id-feedback" aria-live="polite"></p><button class="button primary full-width" type="submit">Kiểm tra File ID<svg><use href="#i-arrow"/></svg></button></form>
-            <div class="download-note"><svg><use href="#i-info"/></svg><p>Khi kết nối API, node sẽ tìm provider qua DHT, tải chunk qua TCP và xác minh SHA-256 trước khi hoàn tất.</p></div>
+            <form id="download-form" novalidate><label for="file-id">FILE ID</label><textarea id="file-id" rows="3" placeholder="Dán File ID gồm 64 ký tự hex…" spellcheck="false" autocomplete="off" aria-describedby="id-hint id-feedback"></textarea><p id="id-hint" class="field-hint">File ID là SHA-256 của nội dung, không phải tên file.</p><p id="id-feedback" class="id-feedback" aria-live="polite"></p><button class="button primary full-width" type="submit">Bắt đầu tải<svg><use href="#i-arrow"/></svg></button></form>
+            <div class="download-note"><svg><use href="#i-info"/></svg><p>File chỉ sẵn sàng lưu về máy sau khi node xác minh nội dung hoàn chỉnh.</p></div>
           </article>
         </div>
 
         <article class="panel files-panel"><div class="file-list-heading"><div><h2>File trên node <span class="count-label">Chưa đồng bộ</span></h2><p>Chỉ hiển thị dữ liệu khi được trả về từ node.</p></div><label class="search-box"><svg><use href="#i-search"/></svg><input type="search" placeholder="Tìm theo tên file…" disabled aria-label="Tìm file, cần kết nối API"></label></div>
-          <div class="table-scroll"><table><thead><tr><th>TÊN FILE</th><th>KÍCH THƯỚC</th><th>TRẠNG THÁI</th><th>BẢN SAO</th><th>THAO TÁC</th></tr></thead><tbody><tr><td colspan="5"><div class="empty-state"><span class="empty-icon"><svg><use href="#i-file"/></svg></span><h3>Chưa có danh sách file</h3><p>Danh sách kho chưa được tích hợp.<br>Kết quả upload trong phiên này nằm ở Tác vụ.</p></div></td></tr></tbody></table></div>
+          <div class="table-scroll"><table><thead><tr><th>TÊN FILE</th><th>KÍCH THƯỚC</th><th>TRẠNG THÁI</th><th>BẢN SAO</th><th>THAO TÁC</th></tr></thead><tbody><tr><td colspan="5"><div class="empty-state"><span class="empty-icon"><svg><use href="#i-file"/></svg></span><h3>Chưa có danh sách file</h3><p>Kết nối HTTP API để xem kho của node.<br>File bạn chọn phía trên chưa được lưu trên node.</p></div></td></tr></tbody></table></div>
         </article>
       </section>
 
-      <section id="view-jobs" class="view" hidden aria-labelledby="jobs-heading"><div class="page-heading"><div><p class="eyebrow">TRANSFER ACTIVITY</p><h1 id="jobs-heading">Tác vụ</h1><p>Theo dõi upload đã gửi trong phiên trình duyệt này. Tải lại trang sẽ xóa danh sách theo dõi.</p></div></div><article class="panel"><div id="upload-jobs-empty" class="empty-state roomy"><span class="empty-icon"><svg><use href="#i-clock"/></svg></span><h2>Chưa gửi file</h2><p>Chọn file ở File của tôi rồi bấm Gửi lên node.</p></div><ul id="upload-jobs" class="upload-jobs" aria-label="Tác vụ upload"></ul></article></section>
+      <section id="view-jobs" class="view" hidden aria-labelledby="jobs-heading">
+        <div class="page-heading"><div><p class="eyebrow">TRANSFER ACTIVITY</p><h1 id="jobs-heading">Tác vụ</h1><p>Theo dõi upload và download đã tạo trên node này.</p></div></div>
+        <h2 class="job-section-heading">Upload lên node</h2>
+        <article class="panel"><div id="upload-jobs-empty" class="empty-state"><h3>Chưa gửi file</h3><p>Chọn file và bấm Gửi lên node. Danh sách upload chỉ giữ trong phiên trang này.</p></div><ul id="upload-jobs" class="upload-jobs" aria-label="Tác vụ upload"></ul></article>
+        <h2 class="job-section-heading">Download từ mạng</h2>
+        <p id="jobs-feedback" class="id-feedback" role="status"></p>
+        <article id="jobs-empty" class="panel"><div class="empty-state roomy"><span class="empty-icon"><svg><use href="#i-clock"/></svg></span><h2>Chưa có tác vụ tải</h2><p>Nhập File ID trong mục File của tôi để bắt đầu.</p></div></article>
+        <div id="job-list" class="job-list"></div>
+      </section>
 
       <section id="view-peers" class="view" hidden aria-labelledby="peers-heading"><div class="page-heading"><div><p class="eyebrow">PEER-TO-PEER NETWORK</p><h1 id="peers-heading">Mạng ngang hàng</h1><p>Xem trạng thái node và các peer trong bảng định tuyến.</p></div></div><article class="panel"><div class="empty-state roomy"><span class="empty-icon"><svg><use href="#i-nodes"/></svg></span><h2>Chưa có dữ liệu mạng</h2><p>Chưa gọi API trạng thái hoặc snapshot routing.<br>Không suy ra node đã JOINED chỉ từ việc mở được giao diện này.</p></div><div class="planned-features"><span>Node ID & DHT state</span><span>Peer ID & endpoint</span><span>Bucket định tuyến</span></div></article></section>
 

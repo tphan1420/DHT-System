@@ -53,7 +53,7 @@ class DownloaderFailoverTest {
         manifests = new ManifestStore(temporary);
         chunks = new ChunkStore(temporary);
         commits = new FileCommitService(manifests, chunks, new FileStateStore(temporary));
-        downloader = new Downloader(manifests, chunks, commits, new ChunkClient());
+        downloader = new Downloader(manifests, chunks, commits, new ChunkClient(), new DownloadScheduler(1, 8));
     }
 
     private byte[] content(int length) {
@@ -202,7 +202,12 @@ class DownloaderFailoverTest {
         Manifest manifest = manifest(bytes);
         try (Provider bad = provider(manifest, bytes, Set.of(0), Mode.valueOf(mode));
              Provider good = provider(manifest, bytes, Set.of(), Mode.GOOD)) {
-            downloader.download(List.of(bad.address(), good.address()), manifest.fileId());
+            var updates = new CopyOnWriteArrayList<DownloadProgress>();
+            downloader.download(List.of(bad.address(), good.address()), manifest.fileId(), updates::add);
+            var counted = updates.stream().filter(p -> p.phase() == DownloadProgress.Phase.DOWNLOADING
+                    && p.chunksDone() > 0).toList();
+            assertEquals(List.of(1, 2, 3), counted.stream().map(DownloadProgress::chunksDone).toList());
+            assertEquals(600_000, updates.getLast().verifiedBytes());
             assertEquals(List.of(0), bad.chunkRequests);
             assertEquals(List.of(0, 1, 2), good.chunkRequests);
             assertTrue(commits.isVerifiedComplete(manifest.fileId()));

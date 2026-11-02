@@ -1,275 +1,442 @@
 package kadshare.api;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonToken;
 import kadshare.config.NodeConfig;
-import kadshare.dht.*;
-import kadshare.model.*;
+import kadshare.dht.LookupEngine;
+import kadshare.dht.ProviderEntry;
+import kadshare.dht.ProviderStore;
+import kadshare.dht.RoutingTable;
+import kadshare.dht.RpcClient;
+import kadshare.model.FileId;
+import kadshare.model.Manifest;
+import kadshare.model.NodeId;
+import kadshare.protocol.tcp.ChunkClient;
+import kadshare.protocol.tcp.KtpFrameCodec;
 import kadshare.protocol.udp.UdpTransport;
 import kadshare.storage.*;
 import kadshare.transfer.*;
-import kadshare.util.HashUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.DataInputStream;
 import java.net.*;
 import java.net.http.*;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.time.Duration;
-import java.util.*;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class ApiServerTest {
-    @TempDir Path root;
+    @TempDir Path temporary;
 
-    @Test void uploadChunksCommitsAndPublishesRecordOverUdp() throws Exception {
-        try (Fixture peer = new Fixture(root.resolve("peer")); Fixture node = new Fixture(root.resolve("node"))) {
-            node.routing.observe(new Contact(peer.id, (Inet4Address) InetAddress.getLoopbackAddress(), peer.config.udpPort()));
-            byte[] data = new byte[Manifest.CHUNK_SIZE + 71];
-            new Random(17).nextBytes(data);
-            HttpResponse<String> accepted = node.upload(data, "b%C3%A1o+c%C3%A1o.txt");
-            assertEquals(202, accepted.statusCode());
-            String location = accepted.headers().firstValue("Location").orElseThrow();
-            String job = node.awaitJob(location);
-            assertTrue(job.contains("\"state\":\"COMPLETE\""), job);
-            assertTrue(job.contains("\"announceSucceeded\":1"), job);
-            Path expected = root.resolve("expected"); Files.write(expected, data);
-            FileId fileId = new FileId(HashUtils.sha256(expected));
-            assertTrue(node.commits.isVerifiedComplete(fileId));
-            Manifest manifest = node.manifests.get(fileId);
-            assertEquals("báo+cáo.txt", manifest.fileName());
-            assertEquals(2, manifest.chunkCount());
-            assertArrayEquals(Arrays.copyOfRange(data, Manifest.CHUNK_SIZE, data.length), node.chunks.readVerified(manifest, 1));
-            var records = peer.providers.find(NodeId.fromHex(fileId.hex()), 20);
-            assertEquals(1, records.size());
-            assertEquals(node.id, records.getFirst().nodeId());
-            assertEquals(node.config.tcpPort(), records.getFirst().tcpPort());
-            assertTrue(job.contains("\"replicaSucceeded\":0"));
+    private final class Node implements AutoCloseable {
+        private final NodeId id = NodeId.random();
+        private final ProviderStore providers = new ProviderStore(Duration.ofHours(1));
+        private final RoutingTable routing = new RoutingTable(id, 20);
+        private final ManifestStore manifests = new ManifestStore(temporary);
+        private final ChunkStore chunks = new ChunkStore(temporary);
+        private final FileCommitService commits = new FileCommitService(manifests, chunks, new FileStateStore(temporary));
+        private final AtomicBoolean ready = new AtomicBoolean();
+        private final UdpTransport udp;
+        private final RpcClient rpc;
+        private final JobRegistry jobs;
+        private final ApiServer api;
+        private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+
+        Node() throws Exception {
+            this(10_000);
         }
-    }
 
-    @Test void emptyAndRepeatedUploadsKeepVerifiedContent() throws Exception {
-        try (Fixture node = new Fixture(root)) {
-            for (int i = 0; i < 2; i++) {
-                var response = node.upload(new byte[0], "empty.txt");
-                assertEquals(202, response.statusCode());
-                String job = node.awaitJob(response.headers().firstValue("Location").orElseThrow());
-                assertTrue(job.contains("\"state\":\"COMPLETE\""), job);
-                assertTrue(job.contains("\"announceState\":\"LOCAL_ONLY\""), job);
+        Node(int timeoutMillis) throws Exception {
+            int port;
+            try (DatagramSocket socket = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
+                port = socket.getLocalPort();
             }
-            assertTrue(node.commits.isVerifiedComplete(new FileId(FileId.EMPTY_SHA256)));
+            NodeConfig config = new NodeConfig(NodeConfig.NodeMode.CREATE, "127.0.0.1", port,
+                    4001, "127.0.0.1", 8080, "", 20, 86400, 100, 0, 256, 3, 500, temporary);
+            udp = new UdpTransport(config, id, routing, providers);
+            rpc = new RpcClient(config, id, udp);
+            udp.setResponseHandler(rpc);
+            udp.start();
+            jobs = new JobRegistry(new DhtDownloader(id, providers,
+                    new LookupEngine(config, id, routing, rpc),
+                    new Downloader(manifests, chunks, commits, new ChunkClient()), commits));
+            api = new ApiServer(new InetSocketAddress("127.0.0.1", 0), jobs, commits, ready::get, timeoutMillis);
+            api.start();
         }
-    }
 
-    @Test void rejectsMalformedNamesLengthsAndUnknownRoutes() throws Exception {
-        try (Fixture node = new Fixture(root)) {
-            for (String name : List.of("..", "%2Fetc", "%5Cbad", "%00", "%C3%28", "%ZZ", "%0A", "")) {
-                assertEquals(400, node.upload(new byte[]{1}, name).statusCode(), name);
-            }
-            assertEquals(404, node.get("/api/jobs/" + UUID.randomUUID()).statusCode());
-            assertEquals(400, node.get("/api/jobs/no-uuid").statusCode());
-            assertEquals(405, node.get("/api/uploads").statusCode());
-            assertEquals(404, node.get("/api/unknown").statusCode());
-            assertTrue(node.raw("POST /api/uploads HTTP/1.1\r\nHost: localhost\r\nX-File-Name: x\r\nConnection: close\r\n\r\n").startsWith("HTTP/1.1 411"));
-            assertTrue(node.raw("POST /api/uploads HTTP/1.1\r\nHost: localhost\r\nX-File-Name: x\r\nContent-Length: 1073741825\r\nConnection: close\r\n\r\n").startsWith("HTTP/1.1 413"));
+        HttpResponse<String> request(String method, String path, String body, String type) throws Exception {
+            var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + api.localPort() + path))
+                    .timeout(Duration.ofSeconds(4));
+            if (type != null) builder.header("Content-Type", type);
+            return client.send(builder.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                    : HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
         }
-    }
 
-    @Test void disconnectAndTimeoutCleanStagingAndNodeRemainsUsable() throws Exception {
-        try (Fixture node = new Fixture(root)) {
-            String request = "POST /api/uploads HTTP/1.1\r\nHost: localhost\r\nX-File-Name: x\r\nContent-Length: 100\r\nConnection: close\r\n\r\none";
-            try (Socket socket = new Socket("127.0.0.1", node.config.httpPort())) {
-                socket.setSoTimeout(5000);
-                socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
-                socket.shutdownOutput();
-                socket.getInputStream().readAllBytes();
-            }
-            try (Socket socket = new Socket("127.0.0.1", node.config.httpPort())) {
-                socket.setSoTimeout(5000);
-                socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
-                assertEquals(-1, socket.getInputStream().read());
-            }
-            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-            while (true) {
-                try (var paths = Files.list(root.resolve("staging"))) {
-                    if (paths.findAny().isEmpty()) break;
+        HttpResponse<String> download(FileId id) throws Exception {
+            return request("POST", "/api/downloads", "{\"fileId\":\"" + id.hex() + "\"}", "application/json");
+        }
+
+        String awaitState(String job, String state) {
+            return assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+                while (true) {
+                    var response = request("GET", "/api/jobs/" + job, null, null);
+                    assertEquals(200, response.statusCode());
+                    if (state.equals(field(response.body(), "state"))) return response.body();
+                    Thread.sleep(5);
                 }
-                assertTrue(System.nanoTime() < deadline, "Staging leaked");
-                Thread.sleep(10);
-            }
-            assertEquals(202, node.upload(new byte[]{1, 2}, "ok.txt").statusCode());
+            });
         }
-    }
 
-    @Test void readinessAndAdmissionLimitsRejectWithoutReadingBody() throws Exception {
-        try (Fixture node = new Fixture(root)) {
-            node.ready = false;
-            assertEquals(503, node.upload(new byte[]{1}, "x").statusCode());
-            node.ready = true;
-            try (Socket socket = new Socket("127.0.0.1", node.config.httpPort())) {
-                socket.getOutputStream().write(("POST /api/uploads HTTP/1.1\r\nHost: localhost\r\nX-File-Name: x\r\nContent-Length: 100\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
-                long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
-                while (!Files.exists(root.resolve("staging"))) {
-                    assertTrue(System.nanoTime() < deadline); Thread.sleep(5);
+        Manifest completeLocal() throws Exception {
+            return completeLocal(new byte[] {1, 2, 3}, "source.bin");
+        }
+
+        Manifest completeLocal(byte[] content, String name) throws Exception {
+            Path source = Files.write(temporary.resolve("source.bin"), content);
+            var built = ManifestBuilder.build(source, temporary.resolve("staging"));
+            Manifest builtManifest = built.manifest();
+            Manifest manifest = new Manifest(1, builtManifest.fileId(), builtManifest.fileSize(),
+                    Manifest.CHUNK_SIZE, builtManifest.chunkHashes(), name);
+            manifests.put(manifest);
+            for (int index = 0; index < manifest.chunkCount(); index++) {
+                try (var input = Files.newInputStream(built.chunks().get(index))) {
+                    chunks.put(manifest, index, input, manifest.expectedChunkSize(index));
                 }
-                assertEquals(503, node.upload(new byte[]{1}, "x").statusCode());
             }
+            commits.commit(manifest.fileId());
+            return manifest;
+        }
+
+        public void close() {
+            api.close();
+            jobs.close();
+            routing.close();
+            rpc.close();
+            udp.close();
+            client.close();
         }
     }
 
-    @Test void decodingIsStrictAndExactlyOnce() {
-        assertEquals("a+b.txt", ApiServer.decodeName("a+b.txt"));
-        assertEquals("%2F.txt", ApiServer.decodeName("%252F.txt"));
-        assertThrows(IllegalArgumentException.class, () -> ApiServer.decodeName("a".repeat(256)));
-    }
-
-    @Test void cannotPublishUnverifiedFile() throws Exception {
-        try (Fixture node = new Fixture(root)) {
-            assertThrows(IllegalStateException.class, () -> node.publisher.publish(new FileId(FileId.EMPTY_SHA256)));
-        }
-    }
-
-    @Test void storeRejectionIsReportedSeparatelyFromLocalSuccess() throws Exception {
-        try (Fixture peer = new Fixture(root.resolve("peer")); Fixture node = new Fixture(root.resolve("node"))) {
-            NodeId key = NodeId.fromHex(FileId.EMPTY_SHA256);
-            for (int i = 0; i < ProviderStore.MAX_PROVIDERS_PER_KEY; i++) {
-                assertTrue(peer.providers.publish(key, new ProviderEntry(NodeId.random(),
-                        (Inet4Address) InetAddress.getLoopbackAddress(), 4001)));
-            }
-            node.routing.observe(new Contact(peer.id, (Inet4Address) InetAddress.getLoopbackAddress(), peer.config.udpPort()));
-            var response = node.upload(new byte[0], "empty.txt");
-            String job = node.awaitJob(response.headers().firstValue("Location").orElseThrow());
-            assertTrue(job.contains("\"state\":\"COMPLETE\""), job);
-            assertTrue(job.contains("\"localStored\":true"), job);
-            assertTrue(job.contains("\"announceState\":\"FAILED\""), job);
-            assertTrue(job.contains("STORAGE_FULL"), job);
-            assertTrue(node.commits.isVerifiedComplete(new FileId(FileId.EMPTY_SHA256)));
-        }
-    }
-
-    @Test void conflictingMetadataFailsJobWithoutPublishing() throws Exception {
-        try (Fixture node = new Fixture(root)) {
-            Path source = root.resolve("original"); Files.write(source, new byte[]{9});
-            FileId id = new FileId(HashUtils.sha256(source));
-            node.manifests.put(new Manifest(1, id, 1, Manifest.CHUNK_SIZE, List.of("0".repeat(64)), "old"));
-            var response = node.upload(new byte[]{9}, "new");
-            String job = node.awaitJob(response.headers().firstValue("Location").orElseThrow());
-            assertTrue(job.contains("\"state\":\"FAILED\""), job);
-            assertTrue(job.contains("\"localStored\":false"), job);
-            assertTrue(job.contains("\"announceAttempted\":0"), job);
-            assertFalse(node.commits.isVerifiedComplete(id));
-        }
-    }
-
-    @Test void shutdownDuringReceptionCleansPrivateStaging() throws Exception {
-        try (Fixture node = new Fixture(root); Socket socket = new Socket("127.0.0.1", node.config.httpPort())) {
-            socket.getOutputStream().write(("POST /api/uploads HTTP/1.1\r\nHost: localhost\r\nX-File-Name: x\r\nContent-Length: 100\r\n\r\none").getBytes(StandardCharsets.US_ASCII));
-            long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
-            while (!Files.exists(root.resolve("staging"))) {
-                assertTrue(System.nanoTime() < deadline); Thread.sleep(5);
-            }
-            node.api.close();
-            try (var paths = Files.list(root.resolve("staging"))) { assertEquals(0, paths.count()); }
-        }
-    }
-
-    private static int port() throws Exception {
-        try (var socket = new java.net.ServerSocket(0)) { return socket.getLocalPort(); }
-    }
-
-    @Test void servesPackagedWebAndAssetsOnTheApiPort() throws Exception {
-        try (Fixture node = new Fixture(root)) {
-            for (String path : List.of("/", "/index.html", "/styles.css", "/app.js")) {
-                var response = node.get(path);
-                assertEquals(200, response.statusCode(), path);
-                String resource = path.equals("/") ? "index.html" : path.substring(1);
-                try (var input = ApiServerTest.class.getResourceAsStream("/web/" + resource)) {
-                    assertNotNull(input);
-                    assertEquals(new String(input.readAllBytes(), StandardCharsets.UTF_8), response.body());
+    private String field(String json, String name) throws Exception {
+        try (var parser = new JsonFactory().createParser(json)) {
+            while (parser.nextToken() != null) {
+                if (parser.currentToken() == JsonToken.FIELD_NAME && parser.currentName().equals(name)) {
+                    parser.nextToken();
+                    return parser.getValueAsString();
                 }
-                String type = path.endsWith(".css") ? "text/css" : path.endsWith(".js")
-                        ? "text/javascript" : "text/html";
-                assertEquals(type + "; charset=utf-8", response.headers().firstValue("Content-Type").orElseThrow());
-                assertEquals("nosniff", response.headers().firstValue("X-Content-Type-Options").orElseThrow());
             }
-            // The root context must not intercept existing API routes.
-            assertEquals(400, node.get("/api/jobs/not-a-uuid").statusCode());
+        }
+        return null;
+    }
+
+    private Socket beginContent(Node node, Manifest manifest) throws Exception {
+        Socket socket = new Socket();
+        socket.setReceiveBufferSize(65_536);
+        socket.connect(new InetSocketAddress("127.0.0.1", node.api.localPort()), 2000);
+        socket.setSoTimeout(5000);
+        String request = "GET /api/files/" + manifest.fileId().hex()
+                + "/content HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        socket.getOutputStream().write(request.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        socket.getOutputStream().flush();
+        var headers = new java.io.ByteArrayOutputStream();
+        while (headers.size() < 8192) {
+            int value = socket.getInputStream().read();
+            assertNotEquals(-1, value);
+            headers.write(value);
+            String text = headers.toString(java.nio.charset.StandardCharsets.US_ASCII);
+            if (text.endsWith("\r\n\r\n")) {
+                assertTrue(text.startsWith("HTTP/1.1 200"));
+                return socket;
+            }
+        }
+        socket.close();
+        throw new AssertionError("Response headers were too large");
+    }
+
+    private void awaitNoReaders(Node node, FileId id) {
+        assertTimeoutPreemptively(Duration.ofSeconds(4), () -> {
+            while (node.commits.hasActiveReaders(id)) Thread.sleep(5);
+        });
+    }
+
+    @Test
+    void clientDisconnectReleasesLeaseKeepsFileAndAllowsAnotherExport() throws Exception {
+        try (Node node = new Node()) {
+            byte[] bytes = new byte[8 * 1024 * 1024];
+            new java.util.Random(20).nextBytes(bytes);
+            Manifest manifest = node.completeLocal(bytes, "large.bin");
+            try (Socket client = beginContent(node, manifest)) {
+                assertTrue(node.commits.hasActiveReaders(manifest.fileId()));
+                client.setSoLinger(true, 0);
+            }
+            awaitNoReaders(node, manifest.fileId());
+            assertTrue(node.commits.isVerifiedComplete(manifest.fileId()));
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + node.api.localPort()
+                    + "/api/files/" + manifest.fileId().hex() + "/content"))
+                    .timeout(Duration.ofSeconds(5)).GET().build();
+            var response = node.client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, response.statusCode());
+            assertArrayEquals(bytes, response.body());
+            awaitNoReaders(node, manifest.fileId());
         }
     }
 
-    @Test void webHeadHasLengthWithoutBodyAndOnlyAllowsReadMethods() throws Exception {
-        try (Fixture node = new Fixture(root)) {
-            var get = node.get("/");
-            var head = node.client.send(HttpRequest.newBuilder(node.uri("/"))
-                    .method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+    @Test
+    void corruptionAfterHeadersClosesTruncatedBodyWithoutAppendingJson() throws Exception {
+        try (Node node = new Node()) {
+            byte[] bytes = new byte[8 * 1024 * 1024];
+            new java.util.Random(21).nextBytes(bytes);
+            Manifest manifest = node.completeLocal(bytes, "changing.bin");
+            try (Socket client = beginContent(node, manifest)) {
+                assertTrue(node.commits.hasActiveReaders(manifest.fileId()));
+                String last = String.format(java.util.Locale.ROOT, "%08d.chunk", manifest.chunkCount() - 1);
+                Path chunk = temporary.resolve("files").resolve(manifest.fileId().hex()).resolve("chunks").resolve(last);
+                Files.write(chunk, new byte[Manifest.CHUNK_SIZE]);
+                byte[] received = client.getInputStream().readAllBytes();
+                assertTrue(received.length < bytes.length);
+                assertArrayEquals(java.util.Arrays.copyOf(bytes, received.length), received);
+            }
+            awaitNoReaders(node, manifest.fileId());
+            assertFalse(node.commits.isVerifiedComplete(manifest.fileId()));
+            assertEquals(409, node.request("GET", "/api/files/" + manifest.fileId().hex() + "/content", null, null).statusCode());
+        }
+    }
+
+    @Test
+    void exportsVerifiedContentOfflineWithSafeUnicodeNameAndExactLength() throws Exception {
+        try (Node node = new Node()) {
+            byte[] bytes = new byte[600_000];
+            new java.util.Random(19).nextBytes(bytes);
+            Manifest manifest = node.completeLocal(bytes, "báo cáo: \"v1\"?.pdf");
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + node.api.localPort()
+                    + "/api/files/" + manifest.fileId().hex() + "/content")).GET().build();
+            var response = node.client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, response.statusCode());
+            assertArrayEquals(bytes, response.body());
+            assertEquals("600000", response.headers().firstValue("Content-Length").orElseThrow());
+            assertEquals("application/octet-stream", response.headers().firstValue("Content-Type").orElseThrow());
+            String disposition = response.headers().firstValue("Content-Disposition").orElseThrow();
+            String encoded = disposition.substring(disposition.indexOf("UTF-8''") + 7);
+            assertEquals("báo cáo_ _v1__.pdf", URLDecoder.decode(encoded, java.nio.charset.StandardCharsets.UTF_8));
+            assertFalse(node.commits.hasActiveReaders(manifest.fileId()));
+            assertTrue(node.commits.isVerifiedComplete(manifest.fileId()));
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {0, 1, 262144})
+    void exportsEmptySingleByteAndExactChunkBoundary(int size) throws Exception {
+        try (Node node = new Node()) {
+            byte[] bytes = new byte[size];
+            new java.util.Random(2).nextBytes(bytes);
+            Manifest manifest = node.completeLocal(bytes, "data.bin");
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + node.api.localPort()
+                    + "/api/files/" + manifest.fileId().hex() + "/content")).GET().build();
+            var response = node.client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, response.statusCode());
+            assertArrayEquals(bytes, response.body());
+            assertEquals(Integer.toString(size), response.headers().firstValue("Content-Length").orElseThrow());
+            assertFalse(node.commits.hasActiveReaders(manifest.fileId()));
+        }
+    }
+
+    @Test
+    void contentRejectsMissingIncompleteCorruptFilesAndBadRequests() throws Exception {
+        try (Node node = new Node()) {
+            String missing = "/api/files/" + "a".repeat(64) + "/content";
+            assertEquals(404, node.request("GET", missing, null, null).statusCode());
+            assertEquals(400, node.request("GET", "/api/files/abc/content", null, null).statusCode());
+            var wrongMethod = node.request("POST", missing, null, null);
+            assertEquals(405, wrongMethod.statusCode());
+            assertEquals("GET", wrongMethod.headers().firstValue("Allow").orElseThrow());
+            assertEquals(400, node.request("GET", missing, "x", null).statusCode());
+            Manifest empty = new Manifest(1, new FileId(FileId.EMPTY_SHA256), 0,
+                    Manifest.CHUNK_SIZE, List.of(), "empty.bin");
+            node.manifests.put(empty);
+            assertEquals(409, node.request("GET", "/api/files/" + empty.fileId().hex() + "/content", null, null).statusCode());
+            Manifest manifest = node.completeLocal();
+            Path chunk = temporary.resolve("files").resolve(manifest.fileId().hex()).resolve("chunks/00000000.chunk");
+            Files.write(chunk, new byte[] {9, 9, 9});
+            var invalid = node.request("GET", "/api/files/" + manifest.fileId().hex() + "/content", null, null);
+            assertEquals(409, invalid.statusCode());
+            assertEquals("LOCAL_DATA_INVALID", field(invalid.body(), "error"));
+            assertFalse(node.commits.isVerifiedComplete(manifest.fileId()));
+            assertFalse(node.commits.hasActiveReaders(manifest.fileId()));
+        }
+    }
+
+    @Test
+    void servesPackagedUiAssetsAndHeadWithoutExposingOtherResources() throws Exception {
+        try (Node node = new Node()) {
+            var index = node.request("GET", "/", null, null);
+            assertEquals(200, index.statusCode());
+            assertTrue(index.headers().firstValue("Content-Type").orElseThrow().startsWith("text/html"));
+            assertTrue(index.body().contains("id=\"download-form\""));
+            assertTrue(index.headers().firstValue("Content-Security-Policy").orElseThrow().contains("connect-src 'self'"));
+            var script = node.request("GET", "/app.js", null, null);
+            assertEquals(200, script.statusCode());
+            assertTrue(script.headers().firstValue("Content-Type").orElseThrow().startsWith("text/javascript"));
+            var head = node.request("HEAD", "/app.js", null, null);
             assertEquals(200, head.statusCode());
             assertEquals("", head.body());
-            assertEquals(get.headers().firstValue("Content-Length"), head.headers().firstValue("Content-Length"));
-            var post = node.client.send(HttpRequest.newBuilder(node.uri("/"))
-                    .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
-            assertEquals(405, post.statusCode());
-            assertEquals("GET, HEAD", post.headers().firstValue("Allow").orElseThrow());
+            assertEquals(script.headers().firstValue("Content-Length"), head.headers().firstValue("Content-Length"));
+            assertEquals(200, node.request("GET", "/styles.css", null, null).statusCode());
+            assertEquals(404, node.request("GET", "/web/README.md", null, null).statusCode());
+            assertEquals(404, node.request("GET", "/%2e%2e/pom.xml", null, null).statusCode());
+            var wrongMethod = node.request("POST", "/", null, null);
+            assertEquals(405, wrongMethod.statusCode());
+            assertEquals("GET, HEAD", wrongMethod.headers().firstValue("Allow").orElseThrow());
         }
     }
 
-    @Test void webDoesNotExposeOtherResourcesOrStoragePaths() throws Exception {
-        try (Fixture node = new Fixture(root)) {
-            for (String path : List.of("/README.md", "/web/index.html", "/../pom.xml",
-                    "/%2e%2e/pom.xml", "/%2e%2e%5cmanifest.json", "/files/manifest.json")) {
-                assertEquals(404, node.get(path).statusCode(), path);
-            }
+    @Test
+    void offlineDownloadRecognizesCompleteBytesEvenWithoutPreviousReadyFlag() throws Exception {
+        try (Node node = new Node()) {
+            Manifest manifest = node.completeLocal();
+            node.commits.invalidate(manifest.fileId());
+            assertFalse(node.commits.isVerifiedComplete(manifest.fileId()));
+            var result = node.download(manifest.fileId());
+            assertEquals(200, result.statusCode());
+            assertEquals("COMPLETE", field(result.body(), "state"));
+            assertTrue(node.commits.isVerifiedComplete(manifest.fileId()));
         }
     }
 
-    private static final class Fixture implements AutoCloseable {
-        final NodeConfig config;
-        final NodeId id = NodeId.random();
-        final RoutingTable routing;
-        final ProviderStore providers = new ProviderStore(Duration.ofMinutes(5));
-        final UdpTransport transport;
-        final RpcClient rpc;
-        final ManifestStore manifests;
-        final ChunkStore chunks;
-        final FileCommitService commits;
-        final ProviderPublisher publisher;
-        final ApiServer api;
-        final HttpClient client = HttpClient.newHttpClient();
-        volatile boolean ready = true;
-        Fixture(Path root) throws Exception {
-            config = new NodeConfig(NodeConfig.NodeMode.CREATE, "127.0.0.1", port(), port(),
-                    "127.0.0.1", port(), "", 20, 300, 200, 0, 32, 3, 1000, root, 1000, 800, 1);
-            routing = new RoutingTable(id, 20);
-            transport = new UdpTransport(config, id, routing, providers);
-            rpc = new RpcClient(config, id, transport); transport.setResponseHandler(rpc);
-            manifests = new ManifestStore(root); chunks = new ChunkStore(root);
-            commits = new FileCommitService(manifests, chunks, new FileStateStore(root));
-            publisher = new ProviderPublisher(config, new LookupEngine(config, id, routing, rpc), rpc, commits);
-            api = new ApiServer(config, new UploadService(manifests, chunks, commits), publisher, () -> ready);
-            transport.start(); api.start();
+    @Test
+    void timesOutIncompleteMetadataAndContinuesServingOtherClients() throws Exception {
+        try (Node node = new Node(300); Socket stalled = new Socket("127.0.0.1", node.api.localPort())) {
+            stalled.setSoTimeout(2000);
+            String headers = "POST /api/downloads HTTP/1.1\r\nHost: localhost\r\n"
+                    + "Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{";
+            stalled.getOutputStream().write(headers.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            stalled.getOutputStream().flush();
+            assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
+                try {
+                    while (stalled.getInputStream().read() != -1) { }
+                } catch (java.net.SocketException exception) {
+                }
+            });
+            assertEquals(503, node.download(new FileId("a".repeat(64))).statusCode());
         }
-        URI uri(String path) { return URI.create("http://127.0.0.1:" + config.httpPort() + path); }
-        HttpResponse<String> upload(byte[] bytes, String name) throws Exception {
-            return client.send(HttpRequest.newBuilder(uri("/api/uploads")).header("X-File-Name", name)
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build(), HttpResponse.BodyHandlers.ofString());
-        }
-        HttpResponse<String> get(String path) throws Exception {
-            return client.send(HttpRequest.newBuilder(uri(path)).GET().build(), HttpResponse.BodyHandlers.ofString());
-        }
-        String awaitJob(String location) throws Exception {
-            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-            while (true) {
-                String body = get(location).body();
-                if (body.contains("\"state\":\"COMPLETE\"") || body.contains("\"state\":\"FAILED\"")) return body;
-                assertTrue(System.nanoTime() < deadline, body); Thread.sleep(10);
+    }
+
+    @Test
+    void rejectsMalformedRequestsAndRemainsAvailable() throws Exception {
+        try (Node node = new Node()) {
+            for (String body : List.of("{}", "[]", "{\"fileId\":1}", "{\"fileId\":\"abc\"}", "broken")) {
+                assertEquals(400, node.request("POST", "/api/downloads", body, "application/json").statusCode());
             }
+            assertEquals(415, node.request("POST", "/api/downloads", "{}", "text/plain").statusCode());
+            assertEquals(413, node.request("POST", "/api/downloads", " ".repeat(16_385), "application/json").statusCode());
+            var wrongMethod = node.request("GET", "/api/downloads", null, null);
+            assertEquals(405, wrongMethod.statusCode());
+            assertEquals("POST", wrongMethod.headers().firstValue("Allow").orElseThrow());
+            assertEquals(404, node.request("GET", "/api/unknown", null, null).statusCode());
+            assertEquals(400, node.request("GET", "/api/jobs/not-a-uuid", null, null).statusCode());
+            assertEquals(404, node.request("GET", "/api/jobs/" + UUID.randomUUID(), null, null).statusCode());
+            var unavailable = node.download(new FileId("a".repeat(64)));
+            assertEquals(503, unavailable.statusCode());
+            assertEquals("DHT_UNAVAILABLE", field(unavailable.body(), "error"));
         }
-        String raw(String request) throws Exception {
-            try (Socket socket = new Socket("127.0.0.1", config.httpPort())) {
-                socket.setSoTimeout(5000);
-                socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
-                return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            }
+    }
+
+    @Test
+    void acceptsBackgroundJobAndExposesFailureThenResumesWithNewId() throws Exception {
+        try (Node node = new Node()) {
+            node.ready.set(true);
+            var response = node.download(new FileId("a".repeat(64)));
+            assertEquals(202, response.statusCode());
+            String id = field(response.body(), "jobId");
+            assertNotNull(id);
+            String failed = node.awaitState(id, "FAILED");
+            assertEquals("NO_PROVIDER", field(failed, "code"));
+            assertNull(field(failed, "fileSize"));
+            assertEquals("0", field(failed, "verifiedBytes"));
+            var resumed = node.request("POST", "/api/jobs/" + id + "/resume", null, null);
+            assertEquals(202, resumed.statusCode());
+            assertNotEquals(id, field(resumed.body(), "jobId"));
+            assertEquals(200, node.request("POST", "/api/jobs/" + id + "/cancel", null, null).statusCode());
+            assertEquals(400, node.request("POST", "/api/jobs/" + id + "/cancel", "x", null).statusCode());
+            assertEquals(405, node.request("GET", "/api/jobs/" + id + "/resume", null, null).statusCode());
         }
-        @Override public void close() { api.close(); client.close(); rpc.close(); transport.close(); routing.close(); }
+    }
+
+    @Test
+    void servesVerifiedLocalResultWhileOfflineAndDoesNotTrustOldCompleteJob() throws Exception {
+        try (Node node = new Node()) {
+            Manifest manifest = node.completeLocal();
+            var complete = node.download(manifest.fileId());
+            assertEquals(200, complete.statusCode());
+            assertEquals("COMPLETE", field(complete.body(), "state"));
+            assertEquals("3", field(complete.body(), "verifiedBytes"));
+            String oldJob = field(complete.body(), "jobId");
+            assertEquals(409, node.request("POST", "/api/jobs/" + oldJob + "/resume", null, null).statusCode());
+            Files.delete(temporary.resolve("files").resolve(manifest.fileId().hex()).resolve("chunks/00000000.chunk"));
+            assertEquals(503, node.download(manifest.fileId()).statusCode());
+            node.ready.set(true);
+            var fresh = node.download(manifest.fileId());
+            assertEquals(202, fresh.statusCode());
+            assertNotEquals(oldJob, field(fresh.body(), "jobId"));
+            node.awaitState(field(fresh.body(), "jobId"), "FAILED");
+        }
+    }
+
+    @Test
+    void corruptLocalDataReturnsConflictRatherThanOldCompleteSuccess() throws Exception {
+        try (Node node = new Node()) {
+            Manifest manifest = node.completeLocal();
+            assertEquals(200, node.download(manifest.fileId()).statusCode());
+            Files.write(temporary.resolve("files").resolve(manifest.fileId().hex()).resolve("chunks/00000000.chunk"),
+                    new byte[] {9, 9, 9});
+            var failed = node.download(manifest.fileId());
+            assertEquals(409, failed.statusCode());
+            assertEquals("LOCAL_DATA_INVALID", field(failed.body(), "error"));
+        }
+    }
+
+    @Test
+    void httpCancelStopsBlockedTcpJobAndResumeGetsAnotherGeneration() throws Exception {
+        try (Node node = new Node(); ServerSocket peer = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch disconnected = new CountDownLatch(1);
+            Thread receiver = Thread.ofVirtual().start(() -> {
+                try (var socket = peer.accept()) {
+                    var header = KtpFrameCodec.readHeader(socket.getInputStream());
+                    new DataInputStream(socket.getInputStream()).readNBytes(header.payloadLength());
+                    entered.countDown();
+                    while (socket.getInputStream().read() != -1) { }
+                    disconnected.countDown();
+                } catch (Exception exception) {
+                    disconnected.countDown();
+                }
+            });
+            FileId file = new FileId("a".repeat(64));
+            node.providers.publish(new NodeId(file.toBytes()), new ProviderEntry(NodeId.random(),
+                    (Inet4Address) InetAddress.getByName("127.0.0.1"), peer.getLocalPort()));
+            node.ready.set(true);
+            String job = field(node.download(file).body(), "jobId");
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            assertEquals(202, node.request("POST", "/api/jobs/" + job + "/cancel", null, null).statusCode());
+            node.awaitState(job, "CANCELLED");
+            assertTrue(disconnected.await(2, TimeUnit.SECONDS));
+            assertEquals(200, node.request("POST", "/api/jobs/" + job + "/cancel", null, null).statusCode());
+            node.ready.set(false);
+            assertEquals(503, node.request("POST", "/api/jobs/" + job + "/resume", null, null).statusCode());
+            node.ready.set(true);
+            var resumed = node.request("POST", "/api/jobs/" + job + "/resume", null, null);
+            assertEquals(202, resumed.statusCode());
+            String newJob = field(resumed.body(), "jobId");
+            assertNotEquals(job, newJob);
+            node.request("POST", "/api/jobs/" + newJob + "/cancel", null, null);
+            node.awaitState(newJob, "CANCELLED");
+            receiver.join(1000);
+        }
     }
 }

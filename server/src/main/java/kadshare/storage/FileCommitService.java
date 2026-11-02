@@ -5,6 +5,8 @@ import kadshare.model.Manifest;
 
 import java.io.IOException;
 import java.util.HashSet;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -16,6 +18,7 @@ public final class FileCommitService {
     private final Set<FileId> committing = new HashSet<>();
     private final Set<FileId> verifiedComplete = new HashSet<>();
     private final Set<FileId> invalidatedDuringCommit = new HashSet<>();
+    private final Map<FileId, Integer> readers = new HashMap<>();
 
     public FileCommitService(ManifestStore manifestStore, ChunkStore chunkStore,
                              FileStateStore fileStateStore) {
@@ -26,7 +29,7 @@ public final class FileCommitService {
 
     void requireEmptySessionForRecovery() {
         synchronized (stateLock) {
-            if (!committing.isEmpty() || !verifiedComplete.isEmpty()) {
+            if (!committing.isEmpty() || !verifiedComplete.isEmpty() || !readers.isEmpty()) {
                 throw new IllegalStateException("Phục hồi phải chạy trước khi phiên nhận tác vụ");
             }
         }
@@ -35,7 +38,7 @@ public final class FileCommitService {
     public Manifest commit(FileId fileId) throws IOException {
         Objects.requireNonNull(fileId, "fileId");
         synchronized (stateLock) {
-            if (!committing.add(fileId)) {
+            if (readers.containsKey(fileId) || !committing.add(fileId)) {
                 throw new CommitInProgressException(fileId);
             }
             verifiedComplete.remove(fileId);
@@ -58,6 +61,81 @@ public final class FileCommitService {
                 committing.remove(fileId);
                 invalidatedDuringCommit.remove(fileId);
             }
+        }
+    }
+
+    public ReadLease openVerifiedRead(FileId fileId) throws IOException {
+        Objects.requireNonNull(fileId, "fileId");
+        Manifest manifest;
+        try {
+            manifest = manifestStore.get(fileId);
+        } catch (IOException exception) {
+            invalidate(fileId);
+            throw exception;
+        }
+        synchronized (stateLock) {
+            if (committing.contains(fileId)) throw new CommitInProgressException(fileId);
+            if (!verifiedComplete.contains(fileId)) throw new FileNotReadyException(fileId);
+            readers.merge(fileId, 1, Integer::sum);
+        }
+        ReadLease lease = new ReadLease(manifest);
+        try {
+            FileVerifier.verify(manifest, chunkStore);
+            return lease;
+        } catch (IOException | RuntimeException | Error exception) {
+            invalidate(fileId);
+            lease.close();
+            throw exception;
+        }
+    }
+
+    public boolean hasActiveReaders(FileId fileId) {
+        Objects.requireNonNull(fileId, "fileId");
+        synchronized (stateLock) {
+            return readers.containsKey(fileId);
+        }
+    }
+
+    public final class ReadLease implements AutoCloseable {
+        private final Manifest manifest;
+        private boolean closed;
+
+        private ReadLease(Manifest manifest) {
+            this.manifest = manifest;
+        }
+
+        public Manifest manifest() {
+            synchronized (stateLock) {
+                if (closed) throw new IllegalStateException("Read lease is closed");
+                return manifest;
+            }
+        }
+
+        public byte[] readChunk(int index) throws IOException {
+            Manifest current = manifest();
+            try {
+                return chunkStore.readVerified(current, index);
+            } catch (IOException exception) {
+                invalidate(current.fileId());
+                throw exception;
+            }
+        }
+
+        @Override
+        public void close() {
+            synchronized (stateLock) {
+                if (closed) return;
+                closed = true;
+                int count = readers.get(manifest.fileId());
+                if (count == 1) readers.remove(manifest.fileId());
+                else readers.put(manifest.fileId(), count - 1);
+            }
+        }
+    }
+
+    public static final class FileNotReadyException extends IOException {
+        private FileNotReadyException(FileId fileId) {
+            super("File is not verified complete: " + fileId.hex());
         }
     }
 
