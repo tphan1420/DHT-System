@@ -6,6 +6,17 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class NodeConfigTest {
     @Test
+    void readsAndValidatesProviderRepublishInterval() {
+        assertEquals(43_200, NodeConfig.fromEnvironment(Map.of()).providerRepublishSeconds());
+        assertEquals(2, NodeConfig.fromEnvironment(Map.of(
+                "PROVIDER_TTL_SEC", "5", "PROVIDER_REPUBLISH_SEC", "2")).providerRepublishSeconds());
+        for (String invalid : new String[] {"0", "-1", "5", "6"}) {
+            assertThrows(IllegalArgumentException.class, () -> NodeConfig.fromEnvironment(Map.of(
+                    "PROVIDER_TTL_SEC", "5", "PROVIDER_REPUBLISH_SEC", invalid)));
+        }
+    }
+
+    @Test
     void readsTcpTimeoutsAndInboundLimit() {
         NodeConfig defaults = NodeConfig.fromEnvironment(Map.of());
         assertEquals(3000, defaults.tcpConnectTimeoutMs());

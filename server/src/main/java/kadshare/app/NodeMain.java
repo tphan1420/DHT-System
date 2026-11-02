@@ -13,6 +13,8 @@ import kadshare.dht.DhtNode;
 import kadshare.dht.LookupEngine;
 import kadshare.dht.RpcClient;
 import kadshare.dht.RoutingTable;
+import kadshare.dht.ProviderEntry;
+import kadshare.dht.ProviderRepublisher;
 import kadshare.model.NodeId;
 import kadshare.protocol.udp.UdpTransport;
 import kadshare.protocol.tcp.TcpServer;
@@ -23,9 +25,12 @@ import kadshare.storage.FileRecovery;
 import kadshare.storage.FileStateStore;
 import kadshare.storage.ManifestStore;
 
+import java.net.InetAddress;
+import java.net.Inet4Address;
+import java.net.UnknownHostException;
+import java.time.Duration;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 
 public final class NodeMain {
@@ -56,12 +61,15 @@ public final class NodeMain {
         }
         RoutingTable routingTable = new RoutingTable(nodeId, config.dhtK());
         ProviderStore providers = new ProviderStore(Duration.ofSeconds(config.providerTtlSeconds()));
+        ProviderEntry localProvider = new ProviderEntry(nodeId, providerAddress(config), config.tcpPort());
         UdpTransport transport = new UdpTransport(config, nodeId, routingTable, providers);
         RpcClient rpcClient = new RpcClient(config, nodeId, transport);
         transport.setResponseHandler(rpcClient);
         routingTable.enableProbing(rpcClient);
         LookupEngine lookup = new LookupEngine(config, nodeId, routingTable, rpcClient);
-        DhtNode dhtNode = new DhtNode(config, nodeId, routingTable, rpcClient, lookup);
+        ProviderRepublisher republisher = new ProviderRepublisher(
+                config, fileCommitService::verifiedCompleteKeys, providers, localProvider, lookup, rpcClient);
+        DhtNode dhtNode = new DhtNode(config, nodeId, routingTable, rpcClient, lookup, republisher);
 
         Downloader downloader = new Downloader(manifests, chunks, fileCommitService, new ChunkClient(config));
         JobRegistry jobs = new JobRegistry(new DhtDownloader(nodeId, providers, lookup, downloader, fileCommitService), jobStore);
@@ -127,6 +135,20 @@ public final class NodeMain {
         }
     }
 
+    private static Inet4Address providerAddress(NodeConfig config) {
+        try {
+            InetAddress address = InetAddress.getByName(config.bindAddress());
+            if (address.isAnyLocalAddress()) {
+                address = InetAddress.getLocalHost();
+            }
+            if (address instanceof Inet4Address ipv4) {
+                return ipv4;
+            }
+            throw new IllegalStateException("Provider requires an IPv4 address");
+        } catch (UnknownHostException exception) {
+            throw new IllegalStateException("Cannot resolve local provider address", exception);
+        }
+    }
     static FileCommitService recoverStorage(Path dataDirectory) throws IOException {
         return recoverStorage(dataDirectory, new ManifestStore(dataDirectory), new ChunkStore(dataDirectory));
     }

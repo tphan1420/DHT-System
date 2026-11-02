@@ -19,6 +19,7 @@ public record NodeConfig(
         int dhtMaxHandlers,
         int dhtAlpha,
         int lookupBudgetMs,
+        int providerRepublishSeconds,
         Path dataDirectory,
         int tcpConnectTimeoutMs,
         int tcpReadTimeoutMs,
@@ -48,6 +49,9 @@ public record NodeConfig(
         if (providerTtlSeconds < 1) {
             throw new IllegalArgumentException("PROVIDER_TTL_SEC must be positive");
         }
+        if (providerRepublishSeconds < 1 || providerRepublishSeconds >= providerTtlSeconds) {
+            throw new IllegalArgumentException("PROVIDER_REPUBLISH_SEC must be positive and less than PROVIDER_TTL_SEC");
+        }
         if (rpcTimeoutMs < 1) {
             throw new IllegalArgumentException("RPC_TIMEOUT_MS must be positive");
         }
@@ -76,7 +80,7 @@ public record NodeConfig(
                       int dhtMaxHandlers, int dhtAlpha, int lookupBudgetMs, Path dataDirectory) {
         this(mode, bindAddress, udpPort, tcpPort, httpBindAddress, httpPort, bootstrap,
                 dhtK, providerTtlSeconds, rpcTimeoutMs, rpcMaxRetries, dhtMaxHandlers,
-                dhtAlpha, lookupBudgetMs, dataDirectory, 3000, 5000, 64);
+                dhtAlpha, lookupBudgetMs, defaultRepublishSeconds(providerTtlSeconds), dataDirectory, 3000, 5000, 64);
     }
 
     public NodeConfig(
@@ -114,6 +118,30 @@ public record NodeConfig(
                 bootstrap, dhtK, 86_400, rpcTimeoutMs, rpcMaxRetries, dataDirectory);
     }
 
+    public NodeConfig(NodeMode mode, String bindAddress, int udpPort, int tcpPort,
+                      String httpBindAddress, int httpPort, String bootstrap, int dhtK,
+                      int providerTtlSeconds, int rpcTimeoutMs, int rpcMaxRetries,
+                      int dhtMaxHandlers, int dhtAlpha, int lookupBudgetMs,
+                      int providerRepublishSeconds, Path dataDirectory) {
+        this(mode, bindAddress, udpPort, tcpPort, httpBindAddress, httpPort, bootstrap,
+                dhtK, providerTtlSeconds, rpcTimeoutMs, rpcMaxRetries, dhtMaxHandlers,
+                dhtAlpha, lookupBudgetMs, providerRepublishSeconds, dataDirectory, 3000, 5000, 64);
+    }
+
+    public NodeConfig(NodeMode mode, String bindAddress, int udpPort, int tcpPort,
+                      String httpBindAddress, int httpPort, String bootstrap, int dhtK,
+                      int providerTtlSeconds, int rpcTimeoutMs, int rpcMaxRetries,
+                      int dhtMaxHandlers, int dhtAlpha, int lookupBudgetMs, Path dataDirectory,
+                      int tcpConnectTimeoutMs, int tcpReadTimeoutMs, int maxInboundTransfers) {
+        this(mode, bindAddress, udpPort, tcpPort, httpBindAddress, httpPort, bootstrap,
+                dhtK, providerTtlSeconds, rpcTimeoutMs, rpcMaxRetries, dhtMaxHandlers,
+                dhtAlpha, lookupBudgetMs, defaultRepublishSeconds(providerTtlSeconds), dataDirectory,
+                tcpConnectTimeoutMs, tcpReadTimeoutMs, maxInboundTransfers);
+    }
+
+    private static int defaultRepublishSeconds(int ttlSeconds) {
+        return Math.max(1, Math.min(43_200, ttlSeconds / 2));
+    }
     public static NodeConfig fromEnvironment() {
         return fromEnvironment(System.getenv());
     }
@@ -137,6 +165,7 @@ public record NodeConfig(
                 positiveInt(env, "DHT_MAX_HANDLERS", 256),
                 positiveInt(env, "DHT_ALPHA", 3),
                 positiveInt(env, "DHT_LOOKUP_BUDGET_MS", 30_000),
+                positiveInt(env, "PROVIDER_REPUBLISH_SEC", 43_200),
                 Path.of(value(env, "NODE_DATA_DIR", "./data")),
                 positiveInt(env, "TCP_CONNECT_TIMEOUT_MS", 3000),
                 positiveInt(env, "TCP_READ_TIMEOUT_MS", 5000),

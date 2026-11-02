@@ -155,6 +155,13 @@ public final class FileCommitService {
         }
     }
 
+    /** Copy under the state lock so DHT callers can iterate without holding it during I/O. */
+    public Set<FileId> verifiedCompleteKeys() {
+        synchronized (stateLock) {
+            return Set.copyOf(verifiedComplete);
+        }
+    }
+
     public void invalidate(FileId fileId) {
         Objects.requireNonNull(fileId, "fileId");
         synchronized (stateLock) {

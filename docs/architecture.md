@@ -79,6 +79,11 @@ Lock lồng nhau được tránh; nếu bắt buộc thì dùng một thứ tự
 
 ## 4. Connection Lifecycle
 
+Republish dùng một virtual thread theo chu kỳ chung: khi JOINED, node lookup và gửi
+STORE cho các file local đã xác minh tới tối đa k peer gần key. Provider record chỉ lưu
+trong RAM và tự hết TTL nếu không được gia hạn. Worker không giữ khóa khi chờ mạng
+và được dừng trước RPC/UDP khi shutdown.
+
 KDP/UDP là RPC stateless: datagram sai bị bỏ; response chỉ ghép khi đúng `rpcId`, endpoint, sender và type. Timeout sau 2 giây, retry tối đa một lần; lỗi một RPC không xóa peer ngay.
 
 API RPC blocking trả trực tiếp kết quả; tầng gọi tạo virtual thread và giới hạn lookup α=3. Pending chỉ giữ một future frame nội bộ để dispatcher đánh thức thread gọi. Hủy bằng interrupt, cleanup trong `finally`; shutdown đóng RPC client trước socket UDP và báo `IOException` cho pending. Khóa lifecycle chỉ bảo vệ đăng ký/đóng client, không bao quanh network I/O. Dispatcher có hai nhóm permit độc lập request/response, mỗi nhóm `DHT_MAX_HANDLERS` (mặc định 256), đầy thì bỏ gói; không có bounded task queue. Request handler chỉ tạo response trong bộ nhớ; permit được trả trước khi gửi response, không gọi RPC blocking trong handler. UDP transport chỉ start một lần, close đóng socket và ngừng dispatcher; gói/task chưa xử lý bị bỏ khi shutdown.

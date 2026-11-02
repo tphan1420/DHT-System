@@ -23,14 +23,21 @@ public final class DhtNode implements AutoCloseable {
     private final List<Bootstrap> bootstraps;
     private volatile State state = State.STARTING;
     private Thread joinWorker;
+    private final ProviderRepublisher republisher;
 
     public DhtNode(NodeConfig config, NodeId localId, RoutingTable routing,
             RpcClient rpc, LookupEngine lookup) {
+        this(config, localId, routing, rpc, lookup, null);
+    }
+
+    public DhtNode(NodeConfig config, NodeId localId, RoutingTable routing,
+            RpcClient rpc, LookupEngine lookup, ProviderRepublisher republisher) {
         this.mode = Objects.requireNonNull(config).mode();
         this.localId = Objects.requireNonNull(localId);
         this.routing = Objects.requireNonNull(routing);
         this.rpc = Objects.requireNonNull(rpc);
         this.lookup = Objects.requireNonNull(lookup);
+        this.republisher = republisher;
         this.bootstraps = mode == NodeConfig.NodeMode.JOIN ? parseBootstraps(config.bootstrap()) : List.of();
     }
 
@@ -44,6 +51,9 @@ public final class DhtNode implements AutoCloseable {
         } else {
             transition(State.JOINING);
             joinWorker = Thread.ofVirtual().name("kadshare-join").start(this::joinLoop);
+        }
+        if (republisher != null) {
+            republisher.start(() -> state == State.JOINED);
         }
     }
 
@@ -110,6 +120,9 @@ public final class DhtNode implements AutoCloseable {
             if (worker != null) {
                 worker.interrupt();
             }
+        }
+        if (republisher != null) {
+            republisher.close();
         }
         // Join outside the monitor: the worker needs it to finish its final transition.
         if (worker != null) {

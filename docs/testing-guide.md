@@ -188,6 +188,56 @@ Kết quả thực tế: 114 tests found, 114 started, 114 successful, 0 failed,
   on the merged build remains unconfirmed. Historical browser evidence above belongs
   to the earlier upload branch, not this merged backend/frontend.
 
+## Provider republish với storage thật — 02/11/2026
+
+Kết quả lịch sử trước khi đổi sang chu kỳ chung, sau merge main `67a1cbf` vào
+`feature/dht-provider-republish` (merge commit `fdf3067`):
+
+- `mvn -f server/pom.xml test`: **BUILD SUCCESS; 543 tests, 0 failures/errors/skipped**.
+- `ProviderRepublisherTest`: 10 test đạt, gồm UDP loopback hai node với storage thật:
+  recovery xác minh file rồi quảng bá; file mới chỉ được quảng bá sau commit;
+  file thiếu chunk không xuất hiện; invalidate gỡ record local và record remote tự hết TTL.
+  Các test còn lại bao phủ TTL peer ngắn hơn, peer đầy, nguồn rỗng/lỗi,
+  chờ JOINED và shutdown khi lookup đang chờ peer im lặng, pending RPC về 0.
+- `FileCommitServiceTest`: 17 test đạt, gồm snapshot bất biến, snapshot cũ không bị thay đổi,
+  commit thất bại và invalidate loại key khỏi snapshot mới.
+- `docker compose config --quiet`: exit 0.
+- `docker info --format '{{.ServerVersion}}'`: exit 1, thiếu pipe
+  `dockerDesktopLinuxEngine`. Chưa xác nhận build/start container hoặc chạy nhiều máy.
+
+## Republish theo chu kỳ chung — 02/11/2026
+
+- `mvn -f server/pom.xml test`: BUILD SUCCESS; **545 tests, 0 failures/errors/skipped**.
+
+Theo yêu cầu đơn giản hóa: một worker ngủ `PROVIDER_REPUBLISH_SEC` trước mỗi lượt,
+bao gồm lượt đầu; lấy snapshot file hợp lệ, cleanup provider hết hạn rồi, nếu JOINED,
+lookup và STORE lần lượt tất cả file. Kết thúc lượt mới ngủ tiếp, nên khoảng cách
+hai lượt bằng thời gian ngủ cộng thời gian xử lý. Không có lịch từng key hoặc điều chỉnh
+chu kỳ theo TTL remote. Test TTL remote 2 giây với chu kỳ 4 giây xác nhận record có thể
+hết hạn rồi xuất hiện trở lại ở lượt sau; đây là đánh đổi đã chọn để giữ code đơn giản.
+
+- `mvn -f server/pom.xml -Dtest=ProviderRepublisherTest test`: BUILD SUCCESS,
+  12 tests, 0 failures/errors/skipped.
+- `docker compose config --quiet`: exit 0.
+- `docker info --format '{{.ServerVersion}}'`: exit 1, thiếu pipe Docker Engine;
+  chưa xác nhận container build/start.
+
+Đọc code theo thứ tự: `run` ngủ → lấy snapshot → so snapshot trước để gỡ record local
+của file đã bỏ → cleanup TTL → duyệt file khi JOINED. `publish` kiểm tra lại file/trạng thái,
+lưu record RAM, lookup rồi STORE tối đa k peer; lỗi một peer không dừng các peer còn lại.
+`close` interrupt và join ngoài monitor, nên ngắt được cả lúc ngủ lẫn lúc chờ RPC.
+Không giữ khóa storage/provider trong lúc ngủ hoặc chờ mạng.
+
+Câu hỏi vấn đáp:
+
+- Vì sao vẫn có `previous`? Chỉ để biết file nào vừa bị bỏ và gỡ record local, không lưu lịch.
+- File mới hoặc node vừa JOINED có gửi ngay không? Worker chờ lượt kế tiếp;
+  API upload vẫn có lần announce tức thời riêng.
+- Peer cấp TTL ngắn hơn chu kỳ thì sao? Record có thể hết hạn giữa hai lượt;
+  cấu hình chu kỳ có đủ dư địa cho cả thời gian xử lý và TTL của các node.
+
+Bài thực hành: đổi chu kỳ publisher trong test TTL ngắn từ 4 sang 3 giây,
+chạy lại test để thấy record vẫn hết hạn và chỉ trở lại vào lượt sau.
 ## Download job recovery integrated with upload — 02/11/2026
 
 - Base: origin/main 67a1cbf, with local download-job persistence/recovery changes.

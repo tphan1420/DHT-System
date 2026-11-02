@@ -91,6 +91,30 @@ public final class ProviderStore {
         }
     }
 
+    public void remove(NodeId key, NodeId providerId) {
+        lock.lock();
+        try {
+            Map<NodeId, ProviderRecord> providers = records.get(key);
+            if (providers != null) {
+                providers.remove(providerId);
+                if (providers.isEmpty()) {
+                    records.remove(key);
+                }
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public void cleanupExpired() {
+        lock.lock();
+        try {
+            removeExpired(Instant.now());
+        } finally {
+            lock.unlock();
+        }
+    }
+
     private void removeExpired(Instant now) {
         records.entrySet().removeIf(entry -> {
             entry.getValue().values().removeIf(record -> !record.expiresAt().isAfter(now));

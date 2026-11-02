@@ -32,6 +32,27 @@ class FileCommitServiceTest {
     private FileStateStore states;
     private FileCommitService commits;
 
+    @Test
+    void verifiedKeySnapshotIsImmutableAndTracksCommitFailureAndInvalidation() throws Exception {
+        Manifest manifest = prepare(new byte[] {1, 2, 3});
+        assertTrue(commits.verifiedCompleteKeys().isEmpty());
+        commits.commit(manifest.fileId());
+        var snapshot = commits.verifiedCompleteKeys();
+        assertEquals(java.util.Set.of(manifest.fileId()), snapshot);
+        assertThrows(UnsupportedOperationException.class, snapshot::clear);
+
+        Files.delete(temporary.resolve("data/files").resolve(manifest.fileId().hex())
+                .resolve("chunks/00000000.chunk"));
+        assertThrows(IOException.class, () -> commits.commit(manifest.fileId()));
+        assertTrue(commits.verifiedCompleteKeys().isEmpty());
+        assertEquals(java.util.Set.of(manifest.fileId()), snapshot);
+
+        Manifest other = prepare(new byte[] {4, 5, 6});
+        commits.commit(other.fileId());
+        commits.invalidate(other.fileId());
+        assertTrue(commits.verifiedCompleteKeys().isEmpty());
+    }
+
     @BeforeEach
     void setUp() throws IOException {
         Path data = temporary.resolve("data");
