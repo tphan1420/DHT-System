@@ -17,6 +17,7 @@ import java.util.Objects;
 
 /** Owns the UDP socket. Receiving/decoding and sending are separate from RPC handling. */
 public final class UdpTransport implements AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(UdpTransport.class.getName());
     private final NodeConfig config;
     private final RpcDispatcher dispatcher;
     private volatile DatagramSocket socket;
@@ -63,19 +64,27 @@ public final class UdpTransport implements AutoCloseable {
             try {
                 listener.receive(packet);
             } catch (SocketException exception) {
+                if (!listener.isClosed()) {
+                    LOG.log(System.Logger.Level.WARNING, "UDP event=LISTENER_FAILED cause=SocketException");
+                }
                 return;
             } catch (IOException exception) {
+                LOG.log(System.Logger.Level.DEBUG, "UDP event=RECEIVE_FAILED cause="
+                        + exception.getClass().getSimpleName());
                 continue;
             }
             if (packet.getLength() > KdpFrameCodec.MAX_DATAGRAM_LENGTH
                     || !(packet.getAddress() instanceof Inet4Address address)) {
+                LOG.log(System.Logger.Level.DEBUG, "UDP event=DROP reason=SIZE_OR_ADDRESS bytes="
+                        + packet.getLength());
                 continue;
             }
             try {
                 KdpFrame frame = KdpFrameCodec.decode(data, packet.getLength());
                 dispatcher.dispatch(frame, address, packet.getPort());
             } catch (IllegalArgumentException exception) {
-                // Malformed frames, unknown types and unsupported versions are dropped.
+                LOG.log(System.Logger.Level.DEBUG, "UDP event=DROP reason=MALFORMED peer="
+                        + packet.getAddress().getHostAddress() + ":" + packet.getPort());
             }
         }
     }

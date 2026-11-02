@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.concurrent.Semaphore;
 
 public final class TcpServer implements AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(TcpServer.class.getName());
     private final InetSocketAddress address;
     private final KtpRequestHandler handler;
     private final int readTimeoutMs;
@@ -94,6 +95,8 @@ public final class TcpServer implements AutoCloseable {
     private void dispatch(Socket socket) {
         if (!inbound.tryAcquire()) {
             closeQuietly(socket);
+            LOG.log(System.Logger.Level.DEBUG, "TCP event=DROP reason=CAPACITY peer="
+                    + socket.getRemoteSocketAddress());
             return;
         }
         boolean registered;
@@ -119,13 +122,19 @@ public final class TcpServer implements AutoCloseable {
     }
 
     private void serve(Socket socket) {
+        IOException connectionFailure = null;
         try (socket) {
             socket.setSoTimeout(readTimeoutMs);
             handler.handle(socket.getInputStream(), socket.getOutputStream());
             socket.getOutputStream().flush();
         } catch (IOException exception) {
+            connectionFailure = exception;
         } finally {
             release(socket);
+        }
+        if (connectionFailure != null) {
+            LOG.log(System.Logger.Level.DEBUG, "TCP event=CONNECTION_FAILED peer="
+                    + socket.getRemoteSocketAddress() + " cause=" + connectionFailure.getClass().getSimpleName());
         }
     }
 

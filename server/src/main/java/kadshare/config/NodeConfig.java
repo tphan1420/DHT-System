@@ -146,6 +146,21 @@ public record NodeConfig(
         return fromEnvironment(System.getenv());
     }
 
+    public static java.util.logging.Level logLevelFromEnvironment() {
+        return logLevelFromEnvironment(System.getenv());
+    }
+
+    static java.util.logging.Level logLevelFromEnvironment(Map<String, String> env) {
+        return switch (value(env, "LOG_LEVEL", "INFO").toUpperCase(Locale.ROOT)) {
+            case "DEBUG" -> java.util.logging.Level.FINE;
+            case "INFO" -> java.util.logging.Level.INFO;
+            case "WARN", "WARNING" -> java.util.logging.Level.WARNING;
+            case "ERROR" -> java.util.logging.Level.SEVERE;
+            case "OFF" -> java.util.logging.Level.OFF;
+            default -> throw new IllegalArgumentException("LOG_LEVEL must be DEBUG, INFO, WARN, ERROR or OFF");
+        };
+    }
+
     static NodeConfig fromEnvironment(Map<String, String> env) {
         NodeMode mode = NodeMode.valueOf(
                 value(env, "NODE_MODE", "create").toUpperCase(Locale.ROOT));

@@ -38,6 +38,12 @@ public final class NodeMain {
     }
 
     public static void main(String[] args) {
+        System.setProperty("java.util.logging.SimpleFormatter.format", "%1$tF %1$tT %4$s %5$s%n");
+        var logLevel = NodeConfig.logLevelFromEnvironment();
+        java.util.logging.Logger.getLogger("kadshare").setLevel(logLevel);
+        for (var handler : java.util.logging.Logger.getLogger("").getHandlers()) {
+            handler.setLevel(logLevel);
+        }
         NodeConfig config = NodeConfig.fromEnvironment();
         NodeId nodeId;
         try {

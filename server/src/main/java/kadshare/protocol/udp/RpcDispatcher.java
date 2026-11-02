@@ -12,6 +12,7 @@ import kadshare.model.NodeId;
 
 /** Dispatches each accepted frame on a virtual thread, with independent request/response admission. */
 public final class RpcDispatcher implements AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(RpcDispatcher.class.getName());
     private final NodeId localNodeId;
     private final UdpTransport transport;
     private final KdpRequestHandler requestHandler;
@@ -43,6 +44,8 @@ public final class RpcDispatcher implements AutoCloseable {
         boolean request = frame.type().isRequest();
         Semaphore slots = request ? requestSlots : responseSlots;
         if (!slots.tryAcquire()) {
+            LOG.log(System.Logger.Level.DEBUG, "UDP event=DROP reason=CAPACITY type=" + frame.type()
+                    + " peer=" + address.getHostAddress() + ":" + port);
             return;
         }
         try {
@@ -55,6 +58,8 @@ public final class RpcDispatcher implements AutoCloseable {
     private void handle(KdpFrame frame, Inet4Address address, int port,
             boolean request, Semaphore slots) {
         KdpFrame reply = null;
+        RuntimeException handlerFailure = null;
+        boolean invalidResponse = false;
         try {
             if (tasks.isShutdown()) {
                 return;
@@ -66,18 +71,28 @@ public final class RpcDispatcher implements AutoCloseable {
                 if (handler != null) {
                     handler.onResponse(frame, address, port);
                 }
+            } else {
+                invalidResponse = true;
             }
         } catch (RuntimeException exception) {
-            // One failing handler must not terminate the receiver or another task.
+            handlerFailure = exception;
         } finally {
             slots.release();
+        }
+        if (invalidResponse || handlerFailure != null) {
+            LOG.log(handlerFailure != null && !(handlerFailure instanceof IllegalArgumentException)
+                            ? System.Logger.Level.WARNING : System.Logger.Level.DEBUG,
+                    "UDP event=HANDLER_FAILED type=" + frame.type() + " rpcId=" + frame.rpcId()
+                            + " peer=" + address.getHostAddress() + ":" + port
+                            + " cause=" + (invalidResponse ? "INVALID_RESPONSE" : handlerFailure.getClass().getSimpleName()));
         }
         // Handler admission never remains held while sending a datagram.
         if (reply != null && !tasks.isShutdown()) {
             try {
                 transport.send(reply, address, port);
             } catch (IOException | RuntimeException exception) {
-                // Shutdown or an unreachable requester only loses this response.
+                LOG.log(System.Logger.Level.DEBUG, "UDP event=SEND_FAILED rpcId=" + frame.rpcId()
+                        + " peer=" + address.getHostAddress() + ":" + port);
             }
         }
     }
