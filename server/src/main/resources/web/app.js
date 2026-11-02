@@ -261,7 +261,7 @@ document.querySelector("#file-id").addEventListener("input", event => {
 });
 
 function showView() {
-  const views = { files: "File của tôi", jobs: "Tác vụ", peers: "Mạng ngang hàng" };
+  const views = { files: "File", jobs: "Tác vụ" };
   const requested = location.hash.slice(1);
   const active = Object.hasOwn(views, requested) ? requested : "files";
   for (const name of Object.keys(views)) {

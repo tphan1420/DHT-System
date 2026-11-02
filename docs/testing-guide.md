@@ -259,3 +259,69 @@ chạy lại test để thấy record vẫn hết hạn và chỉ trở lại v�
 - JavaScript syntax check and docker compose config --quiet passed. Browser button
   operations, container execution, power-loss durability and R=3 replication were
   not verified by this change.
+
+## Docker ba node — 02/11/2026
+
+Bản chạy: commit `254d9b7`, Docker Engine 29.9.2.
+
+- `docker compose config --quiet`: exit 0.
+- `docker compose up --build -d`: exit 0; build image và khởi động bootstrap/node1/node2.
+  Dockerfile dùng `-DskipTests`: đây là bằng chứng build/start, không phải lượt chạy Maven test.
+- `docker compose ps`: cả ba container Up. `docker compose logs --no-color --tail 20`:
+  bootstrap JOINED, node1/node2 JOINING rồi JOINED; mỗi node có Node ID riêng.
+- `docker inspect`: IP lần chạy này bootstrap=172.18.0.2, node1=172.18.0.4,
+  node2=172.18.0.3. IP động, không dùng các IP này làm cấu hình cố định.
+- POST 600000 byte vào `http://127.0.0.1:8080/api/uploads` với Content-Type
+  application/octet-stream, X-File-Name=docker-smoke.bin. GET job trả COMPLETE,
+  localStored=true, 3/3 chunk, announceState=PUBLISHED, announceSucceeded=2/2.
+- Từ container node1, dùng curl POST `/api/downloads` với cùng FileId, sau đó GET job:
+  COMPLETE, verifiedBytes=600000, chunksDone=chunksTotal=3. Đây là DHT discovery
+  và truyền TCP giữa hai container, không phải tải bản local của bootstrap qua cùng API.
+- Từ node1 GET `/api/files/{fileId}/content`, copy bytes ra host và Get-FileHash SHA256:
+  600000 byte, giống file nguồn và FileId:
+  `1ee554f32ef0e579f7e270305b8e3c55085d2b66d4ced0871356abf1db223f0a`.
+- Trình duyệt mở `http://127.0.0.1:8080/` và tải được trang KadShare.
+  Chưa thao tác upload/download bằng trình duyệt trong lượt này; các ô thống kê
+  kho/DHT vẫn là giao diện chưa đồng bộ, không suy ra từ đó node chưa JOINED.
+
+Fixture và JSON kết quả ở `server/target/docker-smoke/` (Git bỏ qua);
+file thử còn trong named volume bootstrap và node1. Giữ các container chạy để demo.
+Chưa kiểm thử container restart/kill, tải lớn, 10–15 node, stress hoặc replication;
+không coi smoke test này là bằng chứng cho các phạm vi đó.
+
+## Giao diện File/Tác vụ và log truyền file — 02/11/2026
+
+Nhánh `feature/file-jobs-ui-transfer-logs`, tạo trước khi sửa từ main `254d9b7`.
+Giữ bằng chứng Docker ba node ở mục trên; lượt này build lại container bằng mã mới.
+
+- Bỏ trang/link peer, ba ô thống kê, node card và bảng kho chưa tích hợp.
+  Trình duyệt tại localhost:8080 chỉ có File và Tác vụ; upload/download giữ API cũ.
+- `node --check server/src/main/resources/web/app.js`: exit 0.
+- `mvn -f server/pom.xml test`: BUILD SUCCESS; 560 tests, 0 failures/errors/skipped.
+  Sau bổ sung log local-hit/export, chạy lại
+  `mvn -f server/pom.xml -Dtest=ApiServerTest,UploadApiServerTest,JobRegistryTest test`:
+  41 tests đạt, không lỗi.
+- `docker compose config --quiet` và `docker compose up --build -d`: exit 0;
+  ba container Up/JOINED, dữ liệu volume và Node ID được giữ sau recreate.
+- Gửi ui-logs-smoke.bin 600000 byte bằng handler upload trên trình duyệt:
+  giao diện File và Tác vụ hiển thị xác minh local, File ID và DHT 2/2.
+  Log bootstrap có RECEIVING → PROCESSING → VERIFIED → ANNOUNCE PUBLISHED peers=2/2
+  → FINISHED COMPLETE, cùng Job ID `5d4d9e35-1ae0-4a79-87ef-160578dc590d`.
+- Dùng API ở container node1 tải File ID mới qua DHT/TCP:
+  log có STARTED, LOOKUP, MANIFEST, DOWNLOADING, VERIFYING, COMPLETE;
+  600000 byte, 3/3 chunk, Job ID `5a7ff504-d2d6-4eb1-8e60-5085e72d4227`.
+- Export từ node1 có log EXPORT STARTED và SENT bytes=600000; copy ra host và
+  SHA-256 khớp nguồn:
+  `e5c105212b0e036667bcfc2fa0dfebd8ab40c3805602ee942c22b5544541ae76`.
+- Các test API/registry có chạy luồng reject, disconnect, hủy và lỗi integrity;
+  thấy log WARNING với mã lỗi tương ứng trong output thực tế. Không tạo thêm
+  test chỉ để so sánh nguyên văn thông báo log.
+
+Theo dõi: `docker compose logs -f`; chỉ một node: `docker compose logs -f bootstrap`.
+Log dùng logger chuẩn Java, timestamp theo timezone process (container hiện UTC).
+Job ID dùng để phân biệt lượt tải đồng thời; File ID dùng để nối upload/download/export.
+Log pha đọc snapshot bất biến dưới khóa ngắn rồi in ngoài khóa; không log từng chunk,
+không ghi nội dung hoặc tên file. Export SENT nghĩa là ghi xong response phía server.
+
+Fixture/JSON/build log nằm trong `server/target/ui-logs-smoke/` và target (Git bỏ qua).
+Container vẫn chạy để thử giao diện. Chưa chạy stress, 10–15 node hoặc benchmark log.

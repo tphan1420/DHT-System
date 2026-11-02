@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 public final class ApiServer implements AutoCloseable {
+    private static final System.Logger LOG = System.getLogger(ApiServer.class.getName());
     static {
         // Do not drain a rejected upload body: an untrusted sender may never finish it.
         System.setProperty("sun.net.httpserver.drainAmount", "0");
@@ -136,8 +137,18 @@ public final class ApiServer implements AutoCloseable {
         }
         try (exchange; var content = response.content()) {
             if (content != null) {
-                beginStreaming.run();
-                sendContent(exchange, content);
+                String fileId = content.manifest().fileId().hex();
+                LOG.log(System.Logger.Level.INFO, "EXPORT file=" + fileId + " event=STARTED");
+                try {
+                    beginStreaming.run();
+                    sendContent(exchange, content);
+                    LOG.log(System.Logger.Level.INFO, "EXPORT file=" + fileId + " event=SENT bytes="
+                            + content.manifest().fileSize());
+                } catch (IOException | RuntimeException failure) {
+                    LOG.log(System.Logger.Level.WARNING, "EXPORT file=" + fileId + " event=FAILED cause="
+                            + failure.getClass().getSimpleName());
+                    throw failure;
+                }
                 return;
             }
             exchange.getResponseHeaders().set("Content-Type", response.contentType());

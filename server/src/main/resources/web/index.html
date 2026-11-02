@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="KadShare — giao diện điều khiển node chia sẻ file ngang hàng.">
-  <title>KadShare · Kho file của bạn</title>
+  <title>KadShare · Chia sẻ file</title>
   <link rel="stylesheet" href="styles.css">
   <script src="app.js" defer></script>
 </head>
@@ -27,29 +27,21 @@
     <div class="workspace"><span class="workspace-avatar">K</span><div><strong>Không gian của bạn</strong><small>Local node workspace</small></div><span class="version">v1</span></div>
     <p class="nav-label">KHÔNG GIAN LÀM VIỆC</p>
     <nav aria-label="Điều hướng chính">
-      <a class="nav-item active" href="#files" aria-current="page"><svg><use href="#i-grid"/></svg>File của tôi</a>
+      <a class="nav-item active" href="#files" aria-current="page"><svg><use href="#i-grid"/></svg>File</a>
       <a class="nav-item" href="#jobs"><svg><use href="#i-clock"/></svg>Tác vụ<span class="nav-tag">—</span></a>
-      <a class="nav-item" href="#peers"><svg><use href="#i-nodes"/></svg>Mạng ngang hàng</a>
     </nav>
     <div class="sidebar-bottom">
-      <div class="node-card"><span class="node-indicator"></span><strong>Trạng thái mạng chưa đồng bộ</strong><p>Trạng thái DHT sẽ hiển thị khi thông tin mạng được đồng bộ.</p><span class="node-id">NODE ID <span>—</span></span></div>
       <div class="sidebar-caption">Phi tập trung. Kết nối trực tiếp.<br><span>Network Programming · PTIT</span></div>
     </div>
   </aside>
 
   <div class="main-shell">
-    <header class="topbar"><div class="breadcrumb">Không gian làm việc <span>/</span> <strong id="breadcrumb-current">File của tôi</strong></div><span class="preview-badge"><span></span>Upload và download qua node</span></header>
+    <header class="topbar"><div class="breadcrumb">Không gian làm việc <span>/</span> <strong id="breadcrumb-current">File</strong></div><span class="preview-badge"><span></span>Upload và download qua node</span></header>
     <main>
       <div class="preview-notice"><svg><use href="#i-info"/></svg><p>Chọn file để upload hoặc nhập File ID để tải xuống. Theo dõi kết quả trong Tác vụ.</p></div>
 
       <section id="view-files" class="view" aria-labelledby="files-heading">
-        <div class="page-heading"><div><p class="eyebrow">YOUR FILES, YOUR NETWORK</p><h1 id="files-heading">Kho file của bạn</h1><p>Chia sẻ trực tiếp giữa các node. Không cần máy chủ trung tâm.</p></div><button class="button primary" id="add-file"><svg><use href="#i-plus"/></svg>Thêm file</button></div>
-        <div class="stats-grid">
-          <article class="stat-card"><span class="stat-icon violet"><svg><use href="#i-file"/></svg></span><div><p>File trên node</p><strong>—</strong><small>Chưa có dữ liệu từ node</small></div></article>
-          <article class="stat-card"><span class="stat-icon blue"><svg><use href="#i-grid"/></svg></span><div><p>Dung lượng đã dùng</p><strong>— <span>/ —</span></strong><small>Chờ thông tin kho lưu trữ</small></div></article>
-          <article class="stat-card"><span class="stat-icon green"><svg><use href="#i-nodes"/></svg></span><div><p>Peer trong bảng định tuyến</p><strong>—</strong><small>Chờ snapshot DHT</small></div></article>
-        </div>
-
+        <div class="page-heading"><div><p class="eyebrow">YOUR FILES, YOUR NETWORK</p><h1 id="files-heading">Chia sẻ file</h1><p>Chia sẻ trực tiếp giữa các node. Không cần máy chủ trung tâm.</p></div><button class="button primary" id="add-file"><svg><use href="#i-plus"/></svg>Thêm file</button></div>
         <div class="actions-grid">
           <article class="panel upload-panel"><div class="panel-heading"><span class="section-icon violet"><svg><use href="#i-upload"/></svg></span><div><h2>Chia sẻ file</h2><p>Thêm file từ máy tính vào node của bạn.</p></div></div>
             <div id="drop-zone" class="drop-zone"><span class="upload-illustration"><svg><use href="#i-upload"/></svg></span><h3>Kéo thả file vào đây</h3><p>hoặc <button class="text-button" id="choose-file">chọn từ máy tính</button></p><small>Tối đa 1 GiB / file · Chưa gửi dữ liệu</small></div>
@@ -63,9 +55,6 @@
           </article>
         </div>
 
-        <article class="panel files-panel"><div class="file-list-heading"><div><h2>File trên node <span class="count-label">Chưa đồng bộ</span></h2><p>Chỉ hiển thị dữ liệu khi được trả về từ node.</p></div><label class="search-box"><svg><use href="#i-search"/></svg><input type="search" placeholder="Tìm theo tên file…" disabled aria-label="Tìm file, cần kết nối API"></label></div>
-          <div class="table-scroll"><table><thead><tr><th>TÊN FILE</th><th>KÍCH THƯỚC</th><th>TRẠNG THÁI</th><th>BẢN SAO</th><th>THAO TÁC</th></tr></thead><tbody><tr><td colspan="5"><div class="empty-state"><span class="empty-icon"><svg><use href="#i-file"/></svg></span><h3>Chưa có danh sách file</h3><p>Kết nối HTTP API để xem kho của node.<br>File bạn chọn phía trên chưa được lưu trên node.</p></div></td></tr></tbody></table></div>
-        </article>
       </section>
 
       <section id="view-jobs" class="view" hidden aria-labelledby="jobs-heading">
@@ -74,11 +63,10 @@
         <article class="panel"><div id="upload-jobs-empty" class="empty-state"><h3>Chưa gửi file</h3><p>Chọn file và bấm Gửi lên node. Danh sách upload chỉ giữ trong phiên trang này.</p></div><ul id="upload-jobs" class="upload-jobs" aria-label="Tác vụ upload"></ul></article>
         <h2 class="job-section-heading">Download từ mạng</h2>
         <p id="jobs-feedback" class="id-feedback" role="status"></p>
-        <article id="jobs-empty" class="panel"><div class="empty-state roomy"><span class="empty-icon"><svg><use href="#i-clock"/></svg></span><h2>Chưa có tác vụ tải</h2><p>Nhập File ID trong mục File của tôi để bắt đầu.</p></div></article>
+        <article id="jobs-empty" class="panel"><div class="empty-state roomy"><span class="empty-icon"><svg><use href="#i-clock"/></svg></span><h2>Chưa có tác vụ tải</h2><p>Nhập File ID trong mục File để bắt đầu.</p></div></article>
         <div id="job-list" class="job-list"></div>
       </section>
 
-      <section id="view-peers" class="view" hidden aria-labelledby="peers-heading"><div class="page-heading"><div><p class="eyebrow">PEER-TO-PEER NETWORK</p><h1 id="peers-heading">Mạng ngang hàng</h1><p>Xem trạng thái node và các peer trong bảng định tuyến.</p></div></div><article class="panel"><div class="empty-state roomy"><span class="empty-icon"><svg><use href="#i-nodes"/></svg></span><h2>Chưa có dữ liệu mạng</h2><p>Chưa gọi API trạng thái hoặc snapshot routing.<br>Không suy ra node đã JOINED chỉ từ việc mở được giao diện này.</p></div><div class="planned-features"><span>Node ID & DHT state</span><span>Peer ID & endpoint</span><span>Bucket định tuyến</span></div></article></section>
 
       <footer class="page-footer"><span><span class="footer-mark">K</span>KadShare · Decentralized file sharing</span><span>UDP tìm đường. TCP chuyển dữ liệu.</span></footer>
     </main>
