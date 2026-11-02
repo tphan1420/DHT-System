@@ -31,7 +31,8 @@ public final class TcpServer implements AutoCloseable {
     public TcpServer(NodeConfig config, ManifestStore manifests,
                      ChunkStore chunks, FileCommitService commits) {
         this(new InetSocketAddress(Objects.requireNonNull(config, "config").bindAddress(),
-                config.tcpPort()), manifests, chunks, commits, 64, 5000);
+                config.tcpPort()), manifests, chunks, commits,
+                config.maxInboundTransfers(), config.tcpReadTimeoutMs());
     }
 
     TcpServer(InetSocketAddress address, ManifestStore manifests,

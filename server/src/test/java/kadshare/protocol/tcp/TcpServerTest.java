@@ -28,6 +28,32 @@ import java.util.function.BooleanSupplier;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TcpServerTest {
+    @Test
+    void usesConfiguredReadTimeoutAndInboundLimit() throws Exception {
+        int port;
+        try (ServerSocket free = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            port = free.getLocalPort();
+        }
+        var config = new kadshare.config.NodeConfig(kadshare.config.NodeConfig.NodeMode.CREATE,
+                "127.0.0.1", 4000, port, "127.0.0.1", 8080, "", 20, 86400,
+                2000, 1, 256, 3, 30000, temporary, 300, 500, 1);
+        try (TcpServer server = new TcpServer(config, manifests, chunks, commits)) {
+            server.start();
+            try (Socket first = connect(server)) {
+                first.getOutputStream().write('K');
+                first.getOutputStream().flush();
+                await(() -> server.activeConnectionCount() == 1);
+                try (Socket rejected = connect(server)) {
+                    assertClosed(rejected);
+                }
+                first.setSoTimeout(2000);
+                assertClosed(first);
+            }
+            await(() -> server.activeConnectionCount() == 0);
+            requestSuccess(server);
+        }
+    }
+
     @TempDir Path temporary;
     private ManifestStore manifests;
     private Manifest manifest;
@@ -99,6 +125,27 @@ class TcpServerTest {
         try {
             assertEquals(-1, socket.getInputStream().read());
         } catch (SocketException exception) {
+        }
+    }
+
+    @Test
+    void invalidCommandLengthsCloseWithoutWaitingForBodyAndReleaseSlot() throws Exception {
+        int[][] cases = {{1, 33}, {3, 35}, {4, 0}, {4, Manifest.MAX_JSON_BYTES + 1},
+                {5, 35}, {5, 37 + Manifest.CHUNK_SIZE}, {6, 31}};
+        try (TcpServer server = server(1, 5000)) {
+            server.start();
+            for (int[] invalid : cases) {
+                try (Socket socket = connect(server)) {
+                    socket.setSoTimeout(1500);
+                    KtpFrameCodec.writeHeader(socket.getOutputStream(), new KtpHeader(invalid[0], 1, invalid[1]));
+                    socket.getOutputStream().flush();
+                    // No body, no shutdownOutput: only the header proves this frame is invalid.
+                    assertClosed(socket);
+                }
+                await(() -> server.activeConnectionCount() == 0);
+                requestSuccess(server);
+                await(() -> server.activeConnectionCount() == 0);
+            }
         }
     }
 

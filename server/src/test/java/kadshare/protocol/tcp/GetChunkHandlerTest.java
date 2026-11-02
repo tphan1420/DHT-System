@@ -138,8 +138,7 @@ class GetChunkHandlerTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 32, 35, 37})
     void rejectsWrongPayloadLength(int length) throws Exception {
-        readResponse(new ByteArrayInputStream(invoke(frame(3, new byte[length]))),
-                0x83, StatusCode.BAD_REQUEST);
+        assertThrows(IOException.class, () -> invoke(frame(3, new byte[length])));
     }
 
     @Test
@@ -168,6 +167,9 @@ class GetChunkHandlerTest {
         Manifest manifest = prepare(content(100), true);
         Files.delete(chunkPath(manifest, 0));
         assertStatus(manifest, 0, StatusCode.NOT_FOUND);
+        assertFalse(commits.isVerifiedComplete(manifest.fileId()));
+        readResponse(new ByteArrayInputStream(invoke(frame(1, manifest.fileId().toBytes()))),
+                0x81, StatusCode.NOT_FOUND);
     }
 
     @Test
@@ -177,6 +179,9 @@ class GetChunkHandlerTest {
         bytes[0] ^= 1;
         Files.write(chunkPath(manifest, 0), bytes);
         assertStatus(manifest, 0, StatusCode.HASH_MISMATCH);
+        assertFalse(commits.isVerifiedComplete(manifest.fileId()));
+        readResponse(new ByteArrayInputStream(invoke(frame(1, manifest.fileId().toBytes()))),
+                0x81, StatusCode.NOT_FOUND);
     }
 
     @ParameterizedTest
@@ -185,6 +190,7 @@ class GetChunkHandlerTest {
         Manifest manifest = prepare(content(100), true);
         Files.write(chunkPath(manifest, 0), new byte[length]);
         assertStatus(manifest, 0, StatusCode.HASH_MISMATCH);
+        assertFalse(commits.isVerifiedComplete(manifest.fileId()));
     }
 
     @Test

@@ -117,7 +117,7 @@ class CommitFileHandlerTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 31, 33})
     void rejectsInvalidPayloadLength(int length) throws Exception {
-        invoke(request(new byte[length]), StatusCode.BAD_REQUEST);
+        assertThrows(IOException.class, () -> invoke(request(new byte[length]), StatusCode.BAD_REQUEST));
     }
 
     @Test

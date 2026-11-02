@@ -43,29 +43,33 @@ public final class ChunkStore {
             throw new IOException("Độ dài khai báo không khớp chunk trong Manifest");
         }
         Path target = chunkPath(manifest, index);
-        Path temporary = Files.createTempFile(temporaryDirectory, "chunk-", ".part");
-        Throwable failure = null;
         try {
-            try (OutputStream output = Files.newOutputStream(temporary)) {
-                copyExactly(input, output, expected);
-            }
-            if (!HashUtils.sha256(temporary).equals(manifest.chunkHashes().get(index))) {
-                throw new IncomingChunkMismatchException("SHA-256 chunk không khớp Manifest");
-            }
-            Files.createDirectories(target.getParent());
-            boolean stored = publish(temporary, target);
-            if (!stored) readVerified(manifest, index);
-            return stored ? PutResult.STORED : PutResult.ALREADY_PRESENT;
-        } catch (IOException | RuntimeException | Error e) {
-            failure = e;
-            throw e;
-        } finally {
+            Path temporary = Files.createTempFile(temporaryDirectory, "chunk-", ".part");
+            Throwable failure = null;
             try {
-                Files.deleteIfExists(temporary);
-            } catch (IOException cleanupError) {
-                if (failure != null) failure.addSuppressed(cleanupError);
-                else throw cleanupError;
+                try (OutputStream output = Files.newOutputStream(temporary)) {
+                    copyExactly(input, output, expected);
+                }
+                if (!HashUtils.sha256(temporary).equals(manifest.chunkHashes().get(index))) {
+                    throw new IncomingChunkMismatchException("SHA-256 chunk không khớp Manifest");
+                }
+                Files.createDirectories(target.getParent());
+                boolean stored = publish(temporary, target);
+                if (!stored) readVerified(manifest, index);
+                return stored ? PutResult.STORED : PutResult.ALREADY_PRESENT;
+            } catch (IOException | RuntimeException | Error e) {
+                failure = e;
+                throw e;
+            } finally {
+                try {
+                    Files.deleteIfExists(temporary);
+                } catch (IOException cleanupError) {
+                    if (failure != null) failure.addSuppressed(cleanupError);
+                    else throw cleanupError;
+                }
             }
+        } catch (IOException exception) {
+            throw StorageFullException.translate(exception);
         }
     }
 

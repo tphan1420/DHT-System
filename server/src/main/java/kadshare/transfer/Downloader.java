@@ -41,9 +41,6 @@ public final class Downloader {
         Objects.requireNonNull(peers, "peers");
         Objects.requireNonNull(fileId, "fileId");
         List<InetSocketAddress> sources = List.copyOf(new LinkedHashSet<>(peers));
-        if (sources.isEmpty()) {
-            throw new IllegalArgumentException("At least one peer is required");
-        }
         Set<InetSocketAddress> failed = new HashSet<>();
         synchronized (activeLock) {
             if (!activeFiles.add(fileId)) {
@@ -51,11 +48,13 @@ public final class Downloader {
             }
         }
         try {
-            if (commits.isVerifiedComplete(fileId)) {
-                try {
-                    return commits.commit(fileId);
-                } catch (NoSuchFileException exception) {
-                }
+            try {
+                return commits.commit(fileId);
+            } catch (NoSuchFileException exception) {
+                // Local bytes may be complete even if the previous session never committed them.
+            }
+            if (sources.isEmpty()) {
+                throw new IllegalArgumentException("At least one peer is required");
             }
             Manifest remote = fetchManifest(sources, failed, fileId);
             if (manifests.put(remote) == ManifestStore.PutResult.CONFLICT) {

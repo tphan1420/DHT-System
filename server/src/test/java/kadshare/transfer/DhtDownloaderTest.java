@@ -38,6 +38,21 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DhtDownloaderTest {
+    @Test
+    void uncommittedLocalFileCompletesWithoutProvidersOrWorkingDht() throws Exception {
+        byte[] bytes = {1, 2, 3};
+        try (Node source = new Node("source"); Node target = new Node("target")) {
+            Manifest manifest = prepare(source, bytes);
+            target.manifests.put(manifest);
+            target.chunks.put(manifest, 0, new java.io.ByteArrayInputStream(bytes), bytes.length);
+            assertFalse(target.commits.isVerifiedComplete(manifest.fileId()));
+            target.udp.close();
+            assertEquals(manifest, target.downloads.download(manifest.fileId()));
+            assertTrue(target.commits.isVerifiedComplete(manifest.fileId()));
+            assertContent(target, manifest, bytes);
+        }
+    }
+
     @TempDir Path temporary;
 
     private Inet4Address loopback() throws Exception {
