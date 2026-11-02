@@ -15,6 +15,7 @@ public final class FileCommitService {
     private final Object stateLock = new Object();
     private final Set<FileId> committing = new HashSet<>();
     private final Set<FileId> verifiedComplete = new HashSet<>();
+    private final Set<FileId> invalidatedDuringCommit = new HashSet<>();
 
     public FileCommitService(ManifestStore manifestStore, ChunkStore chunkStore,
                              FileStateStore fileStateStore) {
@@ -46,12 +47,16 @@ public final class FileCommitService {
             FileVerifier.verify(manifest, chunkStore);
             persistState(fileId, FileStateStore.State.VERIFIED_COMPLETE);
             synchronized (stateLock) {
+                if (invalidatedDuringCommit.contains(fileId)) {
+                    throw new IOException("File invalidated during verification");
+                }
                 verifiedComplete.add(fileId);
             }
             return manifest;
         } finally {
             synchronized (stateLock) {
                 committing.remove(fileId);
+                invalidatedDuringCommit.remove(fileId);
             }
         }
     }
@@ -60,6 +65,7 @@ public final class FileCommitService {
         try {
             fileStateStore.write(fileId, state);
         } catch (IOException exception) {
+            if (exception instanceof StorageFullException) throw exception;
             throw new IOException("Could not persist file state", exception);
         }
     }
@@ -68,6 +74,14 @@ public final class FileCommitService {
         Objects.requireNonNull(fileId, "fileId");
         synchronized (stateLock) {
             return verifiedComplete.contains(fileId);
+        }
+    }
+
+    public void invalidate(FileId fileId) {
+        Objects.requireNonNull(fileId, "fileId");
+        synchronized (stateLock) {
+            verifiedComplete.remove(fileId);
+            if (committing.contains(fileId)) invalidatedDuringCommit.add(fileId);
         }
     }
 

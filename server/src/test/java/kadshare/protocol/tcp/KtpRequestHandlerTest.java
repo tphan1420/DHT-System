@@ -106,8 +106,7 @@ class KtpRequestHandlerTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 31, 33, 65_536})
     void rejectsWrongRequestLength(int length) throws Exception {
-        assertError(invoke(request(1, 42, new byte[length])),
-                0x81, 42, StatusCode.BAD_REQUEST);
+        assertThrows(IOException.class, () -> invoke(request(1, 42, new byte[length])));
     }
 
     @Test

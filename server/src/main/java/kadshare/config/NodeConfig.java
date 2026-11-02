@@ -19,7 +19,10 @@ public record NodeConfig(
         int dhtMaxHandlers,
         int dhtAlpha,
         int lookupBudgetMs,
-        Path dataDirectory
+        Path dataDirectory,
+        int tcpConnectTimeoutMs,
+        int tcpReadTimeoutMs,
+        int maxInboundTransfers
 ) {
     public enum NodeMode {
         CREATE,
@@ -27,6 +30,9 @@ public record NodeConfig(
     }
 
     public NodeConfig {
+        if (tcpConnectTimeoutMs < 1 || tcpReadTimeoutMs < 1 || maxInboundTransfers < 1) {
+            throw new IllegalArgumentException("TCP timeouts and inbound connection limit must be positive");
+        }
         if (bindAddress == null || bindAddress.isBlank()) {
             throw new IllegalArgumentException("NODE_BIND_ADDRESS must not be blank");
         }
@@ -62,6 +68,15 @@ public record NodeConfig(
             throw new IllegalArgumentException(
                     "NODE_BOOTSTRAP is required when NODE_MODE=join");
         }
+    }
+
+    public NodeConfig(NodeMode mode, String bindAddress, int udpPort, int tcpPort,
+                      String httpBindAddress, int httpPort, String bootstrap, int dhtK,
+                      int providerTtlSeconds, int rpcTimeoutMs, int rpcMaxRetries,
+                      int dhtMaxHandlers, int dhtAlpha, int lookupBudgetMs, Path dataDirectory) {
+        this(mode, bindAddress, udpPort, tcpPort, httpBindAddress, httpPort, bootstrap,
+                dhtK, providerTtlSeconds, rpcTimeoutMs, rpcMaxRetries, dhtMaxHandlers,
+                dhtAlpha, lookupBudgetMs, dataDirectory, 3000, 5000, 64);
     }
 
     public NodeConfig(
@@ -122,7 +137,10 @@ public record NodeConfig(
                 positiveInt(env, "DHT_MAX_HANDLERS", 256),
                 positiveInt(env, "DHT_ALPHA", 3),
                 positiveInt(env, "DHT_LOOKUP_BUDGET_MS", 30_000),
-                Path.of(value(env, "NODE_DATA_DIR", "./data"))
+                Path.of(value(env, "NODE_DATA_DIR", "./data")),
+                positiveInt(env, "TCP_CONNECT_TIMEOUT_MS", 3000),
+                positiveInt(env, "TCP_READ_TIMEOUT_MS", 5000),
+                positiveInt(env, "MAX_INBOUND_TRANSFERS", 64)
         );
     }
 

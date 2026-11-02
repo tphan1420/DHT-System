@@ -41,6 +41,34 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DownloaderTest {
+    @Test
+    void completesUncommittedLocalDataWithoutAnyPeers() throws Exception {
+        Store source = store("source");
+        Store destination = store("destination");
+        byte[] original = bytes();
+        Manifest manifest = prepare(source, original);
+        destination.manifests().put(manifest);
+        for (int index = 0; index < manifest.chunkCount(); index++) {
+            byte[] chunk = source.chunks().readVerified(manifest, index);
+            destination.chunks().put(manifest, index, new ByteArrayInputStream(chunk), chunk.length);
+        }
+        assertFalse(destination.commits().isVerifiedComplete(manifest.fileId()));
+        assertEquals(manifest, destination.downloader().download(List.of(), manifest.fileId()));
+        assertTrue(destination.commits().isVerifiedComplete(manifest.fileId()));
+        assertContents(destination, manifest, original);
+    }
+
+    @Test
+    void completesUncommittedEmptyFileWithoutContactingOfflinePeer() throws Exception {
+        Store source = store("source");
+        Store destination = store("destination");
+        Manifest manifest = prepare(source, new byte[0]);
+        destination.manifests().put(manifest);
+        InetSocketAddress offline = new InetSocketAddress("127.0.0.1", freePort());
+        assertEquals(manifest, destination.downloader().download(offline, manifest.fileId()));
+        assertTrue(destination.commits().isVerifiedComplete(manifest.fileId()));
+    }
+
     @TempDir Path temporary;
 
     private record Store(Path root, ManifestStore manifests, ChunkStore chunks,
@@ -158,6 +186,7 @@ class DownloaderTest {
             assertThrows(java.nio.file.NoSuchFileException.class,
                     () -> destination.chunks().readVerified(manifest, 1));
             source.chunks().put(manifest, 1, new ByteArrayInputStream(second), second.length);
+            source.commits().commit(manifest.fileId());
             Files.delete(chunkPath(source, manifest, 0));
             destination.downloader().download(address(server), manifest.fileId());
         }

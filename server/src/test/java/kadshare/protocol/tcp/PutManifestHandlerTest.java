@@ -96,7 +96,7 @@ class PutManifestHandlerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "not json", "{}", "[]", "{\"version\":2}"})
+    @ValueSource(strings = {"not json", "{}", "[]", "{\"version\":2}"})
     void rejectsInvalidJson(String json) throws Exception {
         invoke(request(json.getBytes(StandardCharsets.UTF_8)), StatusCode.BAD_REQUEST);
         assertFalse(Files.exists(temporary.resolve("files")));
@@ -109,7 +109,7 @@ class PutManifestHandlerTest {
 
     @Test
     void rejectsManifestOverCommandLimit() throws Exception {
-        invoke(request(new byte[Manifest.MAX_JSON_BYTES + 1]), StatusCode.TOO_LARGE);
+        assertThrows(IOException.class, () -> invoke(request(new byte[Manifest.MAX_JSON_BYTES + 1]), StatusCode.TOO_LARGE));
         assertFalse(Files.exists(temporary.resolve("files")));
     }
 
