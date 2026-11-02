@@ -7,13 +7,13 @@ import kadshare.dht.RpcClient;
 import kadshare.dht.RoutingTable;
 import kadshare.model.NodeId;
 import kadshare.protocol.udp.UdpTransport;
+import kadshare.protocol.tcp.TcpServer;
 import kadshare.storage.ChunkStore;
 import kadshare.storage.FileCommitService;
 import kadshare.storage.FileRecovery;
 import kadshare.storage.FileStateStore;
 import kadshare.storage.ManifestStore;
 
-import java.net.SocketException;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
@@ -31,8 +31,12 @@ public final class NodeMain {
             throw new IllegalStateException("Could not load or persist node ID", exception);
         }
         FileCommitService fileCommitService;
+        TcpServer tcpServer;
         try {
-            fileCommitService = recoverStorage(config.dataDirectory());
+            ManifestStore manifests = new ManifestStore(config.dataDirectory());
+            ChunkStore chunks = new ChunkStore(config.dataDirectory());
+            fileCommitService = recoverStorage(config.dataDirectory(), manifests, chunks);
+            tcpServer = new TcpServer(config, manifests, chunks, fileCommitService);
         } catch (IOException exception) {
             throw new IllegalStateException("Could not recover local storage", exception);
         }
@@ -46,17 +50,21 @@ public final class NodeMain {
 
         try {
             transport.start();
-        } catch (SocketException exception) {
+            tcpServer.start();
+        } catch (IOException exception) {
+            tcpServer.close();
             routingTable.close();
             rpcClient.close();
             transport.close();
             throw new IllegalStateException(
-                    "Could not bind UDP port " + config.udpPort(),
+                    "Could not start UDP/TCP listeners on ports "
+                            + config.udpPort() + "/" + config.tcpPort(),
                     exception);
         }
 
         Runtime.getRuntime().addShutdownHook(
                 new Thread(() -> {
+                    tcpServer.close();
                     dhtNode.close();
                     routingTable.close();
                     rpcClient.close();
@@ -67,12 +75,16 @@ public final class NodeMain {
         System.out.println("Listening on UDP "
                 + config.bindAddress() + ":" + config.udpPort());
 
+        System.out.println("Listening on TCP "
+                + config.bindAddress() + ":" + config.tcpPort());
+
         try {
             dhtNode.start();
             new CountDownLatch(1).await();
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
         } finally {
+            tcpServer.close();
             dhtNode.close();
             routingTable.close();
             rpcClient.close();
@@ -81,8 +93,11 @@ public final class NodeMain {
     }
 
     static FileCommitService recoverStorage(Path dataDirectory) throws IOException {
-        ManifestStore manifests = new ManifestStore(dataDirectory);
-        ChunkStore chunks = new ChunkStore(dataDirectory);
+        return recoverStorage(dataDirectory, new ManifestStore(dataDirectory), new ChunkStore(dataDirectory));
+    }
+
+    private static FileCommitService recoverStorage(Path dataDirectory, ManifestStore manifests,
+                                                   ChunkStore chunks) throws IOException {
         FileStateStore states = new FileStateStore(dataDirectory);
         FileCommitService commits = new FileCommitService(manifests, chunks, states);
         FileRecovery.Report report = new FileRecovery(dataDirectory, commits).recover();

@@ -77,12 +77,18 @@ public final class ChunkStore {
             bytes = input.readNBytes(expected + 1);
         }
         if (bytes.length != expected) {
-            throw new IOException("Kích thước chunk trên đĩa không đúng Manifest");
+            throw new CorruptChunkException("Kích thước chunk trên đĩa không đúng Manifest");
         }
         if (!sha256(bytes).equals(manifest.chunkHashes().get(index))) {
-            throw new IOException("SHA-256 chunk trên đĩa không khớp Manifest");
+            throw new CorruptChunkException("SHA-256 chunk trên đĩa không khớp Manifest");
         }
         return bytes;
+    }
+
+    public static final class CorruptChunkException extends IOException {
+        private CorruptChunkException(String message) {
+            super(message);
+        }
     }
 
     private Path chunkPath(Manifest manifest, int index) {
