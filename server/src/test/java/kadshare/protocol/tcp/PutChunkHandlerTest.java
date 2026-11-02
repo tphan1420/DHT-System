@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -101,19 +102,20 @@ class PutChunkHandlerTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 2, 4})
     void rejectsSizeDifferentFromManifest(int length) throws Exception {
-        invoke(request(manifest.fileId(), 0, new byte[length]), StatusCode.BAD_REQUEST);
+        assertThrows(IOException.class, () -> invoke(request(manifest.fileId(), 0, new byte[length]), StatusCode.BAD_REQUEST));
         assertNoTemporaryFiles();
     }
 
     @ParameterizedTest
     @ValueSource(ints = {0, 31, 35})
     void rejectsShortPrefix(int length) throws Exception {
-        invoke(frame(new byte[length]), StatusCode.BAD_REQUEST);
+        assertThrows(IOException.class, () -> invoke(frame(new byte[length]), StatusCode.BAD_REQUEST));
     }
 
     @Test
     void rejectsOversizedChunk() throws Exception {
-        invoke(request(manifest.fileId(), 0, new byte[Manifest.CHUNK_SIZE + 1]), StatusCode.TOO_LARGE);
+        assertThrows(IOException.class, () -> invoke(request(manifest.fileId(), 0,
+                new byte[Manifest.CHUNK_SIZE + 1]), StatusCode.TOO_LARGE));
     }
 
     @Test

@@ -30,6 +30,19 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ChunkClientTest {
+    @Test
+    void usesReadTimeoutFromNodeConfigAndClosesSocket() throws Exception {
+        var config = new kadshare.config.NodeConfig(kadshare.config.NodeConfig.NodeMode.CREATE,
+                "127.0.0.1", 4000, 4001, "127.0.0.1", 8080, "", 20, 86400,
+                2000, 1, 256, 3, 30000, temporary, 300, 100, 64);
+        try (FakePeer peer = new FakePeer((socket, request) -> {
+            assertEquals(-1, socket.getInputStream().read());
+        })) {
+            assertThrows(SocketTimeoutException.class,
+                    () -> new ChunkClient(config).getManifest(peer.address(), emptyId));
+        }
+    }
+
     @TempDir Path temporary;
     private final FileId emptyId = new FileId(FileId.EMPTY_SHA256);
     private final ChunkClient client = new ChunkClient(1000, 1000);

@@ -36,11 +36,10 @@ public final class DhtDownloader {
 
     public Manifest download(FileId fileId) throws IOException, TimeoutException, InterruptedException {
         Objects.requireNonNull(fileId, "fileId");
-        if (commits.isVerifiedComplete(fileId)) {
-            try {
-                return commits.commit(fileId);
-            } catch (NoSuchFileException exception) {
-            }
+        try {
+            return commits.commit(fileId);
+        } catch (NoSuchFileException exception) {
+            // Only missing local data requires provider discovery.
         }
         NodeId key = new NodeId(fileId.toBytes());
         List<ProviderEntry> providers = new ArrayList<>(

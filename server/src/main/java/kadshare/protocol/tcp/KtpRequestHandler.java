@@ -8,6 +8,7 @@ import kadshare.storage.FileCommitService;
 import kadshare.storage.FileVerifier;
 import kadshare.storage.ManifestJsonCodec;
 import kadshare.storage.ManifestStore;
+import kadshare.storage.StorageFullException;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
@@ -57,16 +58,13 @@ public final class KtpRequestHandler {
 
     private void get(InputStream input, OutputStream output, KtpHeader request) throws IOException {
         if (request.type() != GET_MANIFEST && request.type() != GET_CHUNK) {
-            KtpFrameCodec.copyPayload(input, OutputStream.nullOutputStream(), request.payloadLength());
             respond(output, ERROR, request.requestId(), StatusCode.BAD_REQUEST, new byte[0]);
             return;
         }
         int responseType = request.type() | 0x80;
         int expectedLength = request.type() == GET_CHUNK ? FileId.BYTE_LENGTH + 4 : FileId.BYTE_LENGTH;
         if (request.payloadLength() != expectedLength) {
-            KtpFrameCodec.copyPayload(input, OutputStream.nullOutputStream(), request.payloadLength());
-            respond(output, responseType, request.requestId(), StatusCode.BAD_REQUEST, new byte[0]);
-            return;
+            throw new IOException("Invalid GET request length");
         }
         DataInputStream bodyInput = new DataInputStream(input);
         byte[] idBytes = new byte[FileId.BYTE_LENGTH];
@@ -98,12 +96,15 @@ public final class KtpRequestHandler {
                 status = StatusCode.OK;
             }
         } catch (NoSuchFileException exception) {
+            commits.invalidate(fileId);
             body = new byte[0];
             status = StatusCode.NOT_FOUND;
         } catch (ChunkStore.CorruptChunkException exception) {
+            commits.invalidate(fileId);
             body = new byte[0];
             status = StatusCode.HASH_MISMATCH;
         } catch (IOException | IllegalArgumentException exception) {
+            commits.invalidate(fileId);
             body = new byte[0];
             status = StatusCode.INTERNAL_ERROR;
         }
@@ -114,11 +115,7 @@ public final class KtpRequestHandler {
             throws IOException {
         int responseType = request.type() | 0x80;
         if (request.payloadLength() == 0 || request.payloadLength() > Manifest.MAX_JSON_BYTES) {
-            KtpFrameCodec.copyPayload(input, OutputStream.nullOutputStream(), request.payloadLength());
-            StatusCode status = request.payloadLength() == 0
-                    ? StatusCode.BAD_REQUEST : StatusCode.TOO_LARGE;
-            respond(output, responseType, request.requestId(), status, new byte[0]);
-            return;
+            throw new IOException("Invalid PUT_MANIFEST request length");
         }
         byte[] bytes = new byte[request.payloadLength()];
         new DataInputStream(input).readFully(bytes);
@@ -135,6 +132,9 @@ public final class KtpRequestHandler {
             ManifestStore.PutResult result = manifests.put(manifest);
             status = result == ManifestStore.PutResult.CONFLICT ? StatusCode.CONFLICT : StatusCode.OK;
             body = status == StatusCode.OK ? manifest.fileId().toBytes() : new byte[0];
+        } catch (StorageFullException exception) {
+            status = StatusCode.STORAGE_FULL;
+            body = new byte[0];
         } catch (IOException exception) {
             status = StatusCode.INTERNAL_ERROR;
             body = new byte[0];
@@ -148,11 +148,7 @@ public final class KtpRequestHandler {
         int prefixLength = FileId.BYTE_LENGTH + 4;
         if (request.payloadLength() < prefixLength
                 || request.payloadLength() > prefixLength + Manifest.CHUNK_SIZE) {
-            KtpFrameCodec.copyPayload(input, OutputStream.nullOutputStream(), request.payloadLength());
-            StatusCode status = request.payloadLength() < prefixLength
-                    ? StatusCode.BAD_REQUEST : StatusCode.TOO_LARGE;
-            respond(output, responseType, request.requestId(), status, new byte[0]);
-            return;
+            throw new IOException("Invalid PUT_CHUNK request length");
         }
         DataInputStream prefix = new DataInputStream(input);
         byte[] idBytes = new byte[FileId.BYTE_LENGTH];
@@ -173,11 +169,13 @@ public final class KtpRequestHandler {
             respond(output, responseType, request.requestId(), StatusCode.INTERNAL_ERROR, new byte[0]);
             return;
         }
-        if (index >= manifest.chunkCount()
-                || declaredLength != manifest.expectedChunkSize((int) index)) {
+        if (index >= manifest.chunkCount()) {
             payload.discard();
             respond(output, responseType, request.requestId(), StatusCode.BAD_REQUEST, new byte[0]);
             return;
+        }
+        if (declaredLength != manifest.expectedChunkSize((int) index)) {
+            throw new IOException("Chunk length differs from manifest");
         }
         StatusCode status;
         try {
@@ -187,6 +185,8 @@ public final class KtpRequestHandler {
             throw exception;
         } catch (ChunkStore.CorruptChunkException exception) {
             status = StatusCode.HASH_MISMATCH;
+        } catch (StorageFullException exception) {
+            status = StatusCode.STORAGE_FULL;
         } catch (IOException exception) {
             status = StatusCode.INTERNAL_ERROR;
         }
@@ -198,9 +198,7 @@ public final class KtpRequestHandler {
             throws IOException {
         int responseType = request.type() | 0x80;
         if (request.payloadLength() != FileId.BYTE_LENGTH) {
-            KtpFrameCodec.copyPayload(input, OutputStream.nullOutputStream(), request.payloadLength());
-            respond(output, responseType, request.requestId(), StatusCode.BAD_REQUEST, new byte[0]);
-            return;
+            throw new IOException("Invalid COMMIT_FILE request length");
         }
         byte[] idBytes = new byte[FileId.BYTE_LENGTH];
         new DataInputStream(input).readFully(idBytes);
@@ -219,6 +217,9 @@ public final class KtpRequestHandler {
             body = new byte[0];
         } catch (ChunkStore.CorruptChunkException | FileVerifier.FileHashMismatchException exception) {
             status = StatusCode.HASH_MISMATCH;
+            body = new byte[0];
+        } catch (StorageFullException exception) {
+            status = StatusCode.STORAGE_FULL;
             body = new byte[0];
         } catch (IOException | IllegalArgumentException exception) {
             status = StatusCode.INTERNAL_ERROR;

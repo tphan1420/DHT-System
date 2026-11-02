@@ -1,5 +1,6 @@
 package kadshare.protocol.tcp;
 
+import kadshare.config.NodeConfig;
 import kadshare.model.FileId;
 import kadshare.model.Manifest;
 import kadshare.model.StatusCode;
@@ -21,7 +22,11 @@ public final class ChunkClient {
     private final int readTimeoutMs;
 
     public ChunkClient() {
-        this(3000, 5000);
+        this(NodeConfig.fromEnvironment());
+    }
+
+    public ChunkClient(NodeConfig config) {
+        this(Objects.requireNonNull(config, "config").tcpConnectTimeoutMs(), config.tcpReadTimeoutMs());
     }
 
     ChunkClient(int connectTimeoutMs, int readTimeoutMs) {

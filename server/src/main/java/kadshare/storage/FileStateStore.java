@@ -31,26 +31,30 @@ public final class FileStateStore {
         Objects.requireNonNull(state, "state");
         byte[] bytes = encode(fileId, state);
         Path target = filesDirectory.resolve(fileId.hex()).resolve("state.json");
-        Path temporary = Files.createTempFile(temporaryDirectory, "state-", ".part");
-        Throwable failure = null;
         try {
-            Files.write(temporary, bytes);
-            Files.createDirectories(target.getParent());
-            Files.move(temporary, target,
-                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException | RuntimeException | Error exception) {
-            failure = exception;
-            throw exception;
-        } finally {
+            Path temporary = Files.createTempFile(temporaryDirectory, "state-", ".part");
+            Throwable failure = null;
             try {
-                Files.deleteIfExists(temporary);
-            } catch (IOException cleanupError) {
-                if (failure != null) {
-                    failure.addSuppressed(cleanupError);
-                } else {
-                    throw cleanupError;
+                Files.write(temporary, bytes);
+                Files.createDirectories(target.getParent());
+                Files.move(temporary, target,
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException | RuntimeException | Error exception) {
+                failure = exception;
+                throw exception;
+            } finally {
+                try {
+                    Files.deleteIfExists(temporary);
+                } catch (IOException cleanupError) {
+                    if (failure != null) {
+                        failure.addSuppressed(cleanupError);
+                    } else {
+                        throw cleanupError;
+                    }
                 }
             }
+        } catch (IOException exception) {
+            throw StorageFullException.translate(exception);
         }
     }
 
