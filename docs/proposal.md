@@ -14,11 +14,11 @@
 - *BitTorrent:* tải song song, và bản hiện đại có Mainline DHT (biến thể Kademlia) nên không cần tracker. Nhưng file chỉ còn tải được khi vẫn có máy giữ nó (seeder); người upload tắt máy sớm thì file biến mất.
 - *IPFS:* cùng ý tưởng (địa chỉ theo nội dung, DHT) nhưng là hệ thống lớn. KadShare là bản thu gọn, tự cài đặt để làm chủ từng cơ chế.
 
-**Khoảng trống:** một mạng tự tổ chức, không máy chủ trung tâm, trong đó file **vẫn tải được sau khi người upload rời đi** và dữ liệu từ máy lạ vẫn kiểm chứng được.
+**Khoảng trống:** một mạng tự tổ chức, không máy chủ trung tâm, trong đó file tải được khi còn ít nhất một provider giữ bản đầy đủ, và dữ liệu từ máy lạ vẫn kiểm chứng được.
 
 ## 3. Idea
 
-KadShare là mạng P2P gồm các node tự tìm nhau bằng **Kademlia DHT**. `fileId` là SHA-256 của toàn bộ nội dung file; file được chia thành chunk cố định 256 KiB và Manifest lưu hash SHA-256 của từng chunk. **DHT không chứa file**, chỉ lưu *provider record* ("node nào đang giữ bản đầy đủ của file này"); dữ liệu đi trực tiếp giữa các node qua TCP, tải song song và kiểm tra cả hash chunk lẫn hash toàn file. Nội dung được **nhân bản lên R = 3 node ngoài uploader**, không chờ người khác thành seeder. Lõi Kademlia **tự cài đặt, không dùng thư viện DHT**.
+KadShare là mạng P2P gồm các node tự tìm nhau bằng **Kademlia DHT**. `fileId` là SHA-256 của toàn bộ nội dung file; file được chia thành chunk cố định 256 KiB và Manifest lưu hash SHA-256 của từng chunk. **DHT không chứa file**, chỉ lưu *provider record* ("node nào đang giữ bản đầy đủ của file này"); dữ liệu đi trực tiếp giữa các node qua TCP, tải song song và kiểm tra cả hash chunk lẫn hash toàn file. Node tải xong và xác minh có thể phục vụ file cho các node khác. Lõi Kademlia **tự cài đặt, không dùng thư viện DHT**.
 
 ## 4. Scope
 
@@ -27,7 +27,7 @@ KadShare là mạng P2P gồm các node tự tìm nhau bằng **Kademlia DHT**. 
 | Lõi Kademlia: ID/key 256 bit, XOR, k-bucket, 4 RPC, lookup lặp α=3 | Tự sửa chữa bản sao | Tìm file theo tên/từ khóa |
 | Provider record có TTL và republish | Resume khi đứt kết nối | Mã hóa, NAT traversal |
 | Chunking 256 KiB, Manifest JSON, `fileId` = SHA-256 nội dung; hỗ trợ file rỗng | Provider từng phần | Chống Sybil, cơ chế khuyến khích |
-| Giao thức TCP (5 request), `COMMIT_FILE`, nhân bản R = 3 ngoài uploader, tải song song, kiểm tra hash, đổi nguồn khi lỗi | Kademlia Explorer | Đồng bộ thư mục |
+| Giao thức TCP (5 request), `COMMIT_FILE`, tải song song, kiểm tra hash, đổi nguồn khi lỗi | Nhân bản chủ động R = 3 ngoài uploader; Kademlia Explorer | Đồng bộ thư mục |
 | Web UI + API HTTP/JSON theo mô hình job; cụm Docker 10–15 node | API KV tổng quát | |
 
 ## 5. Key Networking Challenge
@@ -52,7 +52,7 @@ KadShare là mạng P2P gồm các node tự tìm nhau bằng **Kademlia DHT**. 
 | Option | Chosen? | Why / why not |
 |--------|:-------:|---------------|
 | Server file tập trung | ✗ | Điểm lỗi duy nhất, nghẽn băng thông |
-| BitTorrent (tracker hoặc Mainline DHT) | ✗ | Cùng họ giải pháp, nhưng file phụ thuộc seeder; ta nhân bản R node ngay lúc upload và tự cài lõi DHT |
+| BitTorrent (tracker hoặc Mainline DHT) | ✗ | Cùng họ giải pháp; chọn tự cài lõi DHT và giao thức truyền file thu gọn để làm chủ framing, concurrency và kiểm tra hash |
 | Gossip / flooding | ✗ | Tra cứu tốn O(n) bản tin |
 | DHT khác (Chord, Pastry) | ✗ | Cũng O(log n). Chord cần giao thức ổn định vòng khi node ra vào; Kademlia cập nhật bảng định tuyến ngay từ truy vấn nhận được và có tiền lệ thực tế (Mainline DHT, IPFS) |
 | Consistent hashing, mọi node giữ danh sách thành viên | ✗ | Phải duy trì và đồng bộ danh sách thành viên |
@@ -65,7 +65,7 @@ KadShare là mạng P2P gồm các node tự tìm nhau bằng **Kademlia DHT**. 
 | Member | Will own (modules / documents) |
 |--------|--------------------------------|
 | **Phan Tiến Thành** | **Tầng DHT (UDP), Docker, kiểm thử:** codec UDP, ghép RPC theo `rpcId`, routing table, lookup lặp, kho provider record (TTL, republish), join/bootstrap; `GET /api/peers` và Explorer (nếu làm); Docker Compose cụm node, script test. Tài liệu: phần RPC của `protocol-design.md`, routing table và khóa trong `architecture.md`, kịch bản test DHT/Docker trong `testing-guide.md` |
-| **Lê Huy Hải** | **Tầng truyền file (TCP), giao diện:** chunking, manifest, giao thức TCP, kho chunk, downloader song song và kiểm tra hash, nhân bản R = 3, API HTTP (upload/download/status), Web UI. Tài liệu: phần TCP và API của `protocol-design.md`, luồng tải trong `architecture.md`, kịch bản test tải file trong `testing-guide.md` |
+| **Lê Huy Hải** | **Tầng truyền file (TCP), giao diện:** chunking, manifest, giao thức TCP, kho chunk, downloader song song và kiểm tra hash, API HTTP (upload/download/status), Web UI. Tài liệu: phần TCP và API của `protocol-design.md`, luồng tải trong `architecture.md`, kịch bản test tải file trong `testing-guide.md` |
 | Cả hai | `proposal.md`, `ai-log.md` (mỗi người ghi phần của mình); hiểu sơ đồ tổng thể của nhau vì vấn đáp có thể hỏi bất kỳ chỗ nào |
 
 ## 9. Risks

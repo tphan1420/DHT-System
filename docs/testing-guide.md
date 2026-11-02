@@ -55,7 +55,7 @@ tc qdisc del dev eth0 root                           # restore
 | 1 | N concurrent peer requests/transfers | test name and N = | | |
 | 2 | Peer killed mid-transfer | | | |
 | 3 | Malformed / oversized message | | | |
-| 4 | Upload, replicate, uploader offline, download | | | |
+| 4 | Upload, download sang node khác, xác minh hash | | | |
 | 5 | Provider TTL and republish | | | |
 
 *(Add notes on bugs found by these tests and how you fixed them.)*

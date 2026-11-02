@@ -6,7 +6,7 @@
 
 ## 1. Concurrency Model
 
-**Mô hình đã chọn:** một virtual thread nhận UDP; `RpcDispatcher` giao virtual thread cho từng task request/response; một platform thread `accept()` TCP; virtual thread Java 21 cho các kết nối TCP, HTTP và tác vụ I/O ngắn. Các tác vụ dài (upload, download, replication) chạy qua `JobRegistry`; `Semaphore` giới hạn rõ từng tài nguyên.
+**Mô hình đã chọn:** một virtual thread nhận UDP; `RpcDispatcher` giao virtual thread cho từng task request/response; một platform thread `accept()` TCP; virtual thread Java 21 cho các kết nối TCP, HTTP và tác vụ I/O ngắn. Upload/download chạy nền qua registry tương ứng; `Semaphore` giới hạn rõ từng tài nguyên.
 
 Mô hình này giữ code blocking đơn giản để dễ kiểm tra framing/cleanup, nhưng vẫn phục vụ nhiều peer. Virtual thread không thay thế giới hạn tài nguyên: `Semaphore` giới hạn inbound TCP mặc định 64, xử lý UDP 256 cho mỗi nhóm request/response độc lập, phục vụ chunk 8, download 4 chunk/file và 8 chunk/node. UDP hết slot thì bỏ gói. TCP hết slot phục vụ request hợp lệ thì trả `BUSY`; hết slot ngay lúc accept thì đóng socket. Bounded task queue chưa thuộc phạm vi M2, nhưng có thể thêm sau `JobRegistry` mà không đổi giao thức.
 
@@ -18,7 +18,7 @@ flowchart LR
     T[TCP acceptor] --> H[Virtual-thread TCP handler]
     W[Web browser] -->|HTTP| A[Virtual-thread API handler]
     A --> J[JobRegistry / scheduler]
-    J --> X[Download / replication tasks]
+    J --> X[Download tasks]
     Q --> R[Routing table / provider store]
     H --> S[Local storage]
     X --> S
@@ -35,7 +35,7 @@ Không giữ lock, permit hoặc transaction trong lúc chờ socket, retry back
 | `RpcClient`, `RpcServer`, `RoutingTable`, `LookupEngine`, `ProviderStore` | Package `dht`: outbound blocking RPC, inbound DHT request, routing và provider TTL | Thành |
 | `TcpServer`, `ChunkClient` | KTP/TCP, framing, `GET`/`PUT`/`COMMIT`, giới hạn inbound | Hải |
 | `ChunkStore`, `ManifestStore` | Staging, xử lý đầy đĩa, ghi an toàn, recovery, xác minh hash | Hải |
-| `Downloader`, `DownloadScheduler`, `Replicator` | Chọn provider, retry, hủy/resume và tạo replica | Hải phối hợp Thành |
+| `Downloader`, `DownloadScheduler` | Chọn provider, retry, hủy/resume và tải chunk song song | Hải phối hợp Thành |
 | `ApiServer`, Web UI | HTTP API, job view, upload/download/export | Hải |
 
 `ApiServer` dùng một HTTP listener cho static web và API. Download chạy qua `JobRegistry`;
@@ -48,7 +48,7 @@ flowchart TD
     UI[Browser Web UI] --> API[ApiServer]
     API --> TS[TransferService / JobRegistry]
     TS --> DHT[DhtService]
-    TS --> TCP[ChunkClient / Replicator]
+    TS --> TCP[ChunkClient]
     TS --> ST[ChunkStore / ManifestStore]
     UDP[UdpTransport] --> DHT
     IN[TcpServer] --> ST

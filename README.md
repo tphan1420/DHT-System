@@ -24,7 +24,7 @@
 ## 2. Problem & Idea (mandatory)
 
 - **Problem:** Centralized file storage (Google Drive, FTP) suffers from single points of failure and bandwidth bottlenecks, while traditional BitTorrent still depends on centralized trackers. Small groups (study teams, research labs) need an autonomous, serverless solution to share and preserve files without trusting a central server.
-- **Our idea:** KadShare is a decentralized P2P file storage system. Nodes self-organize using a custom Kademlia DHT over UDP to publish and look up provider records (`fileId -> peer contacts`). Files are split into chunks and transferred directly between peers over TCP with SHA-256 verification and replication ($R = 3$).
+- **Our idea:** KadShare is a decentralized P2P file storage system. Nodes self-organize using a custom Kademlia DHT over UDP to publish and look up provider records (`fileId -> peer contacts`). Files are split into chunks and transferred directly between peers over TCP with SHA-256 verification.
 - **What makes it non-trivial:** Managing node churn (nodes leaving/joining dynamically without losing files), coordinating concurrent UDP RPC lookups ($\alpha = 3$), handling binary TCP message framing, and preventing race conditions during concurrent chunk transfers and routing table updates.
 - **Out of scope:** Full-text file search by keyword, NAT traversal (STUN/TURN), and content encryption.
 
@@ -39,8 +39,7 @@ Full proposal: [`docs/proposal.md`](docs/proposal.md)
 - [ ] **Concurrency:** many peer requests and file transfers at once; thread-safe shared state
 - [ ] **Robustness:** abrupt disconnects, malformed messages, timeouts
 - [ ] **Reliable transfer:** chunked TCP transfer with SHA-256 verification
-- [ ] **Availability:** provider TTL/republish and three replicas outside the uploader
-
+- [ ] **Provider discovery:** provider TTL and periodic republish
 ---
 
 ## 4. Architecture
