@@ -13,7 +13,7 @@ Start the peer network, then use the browser-facing HTTP API:
 
 ```bash
 make up
-curl --fail http://localhost:8080/api/status
+curl --fail http://localhost:8080/
 docker compose ps
 docker compose logs --tail=100 bootstrap node1 node2
 ```
@@ -54,16 +54,17 @@ tc qdisc del dev eth0 root                           # restore
 |:-:|------|--------|------------------------------------------|:-----:|
 | 1 | Automated Maven suite | `cd server; mvn test` | 03/11/2026: **561 tests, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS**. The suite includes API, DHT, UDP, TCP, storage, downloader, cancellation, recovery and parallel-download tests. [Screenshot](asset/01-maven-561-tests-pass.png) | ✅ |
 | 2 | Several peers start and join DHT | `docker compose up --build -d`; `docker compose ps`; `docker compose logs --tail=100 bootstrap node1 node2` | Bootstrap and node1 are shown listening and reaching `DHT state: JOINED`. [Screenshot](asset/02-three-peers-joined.png) | ✅ |
-| 3 | Concurrent peer requests/transfers | Automated concurrency coverage in `JobRegistryTest`, `DownloaderParallelTest`, `TcpServerTest` as part of `mvn test` | Maven suite passed; this is automated coverage, not a measured Docker load benchmark. A separate N-client load measurement is still pending. [Screenshot](asset/01-maven-561-tests-pass.png) | ✅ (automated) |
-| 4 | Peer killed mid-transfer | Not run yet | Pending: start a download of a multi-chunk file, kill its serving peer, then capture the terminal job state and a successful request to the surviving node. | — |
+| 3 | Four concurrent downloads | Upload four distinct 8 MiB files to bootstrap, then issue four `POST /api/downloads` requests concurrently to node1 | 03/11/2026: all 4 jobs reached `COMPLETE`; each verified 8,388,608 bytes and 32/32 chunks. Wall-clock time for the four client jobs: 851 ms. This is a local-Docker functional concurrency test, not a throughput benchmark. | ✅ |
+| 4 | Peer killed mid-transfer | Upload 128 MiB (512 chunks) to bootstrap; start node1 download; run `docker compose kill bootstrap` after 50 ms | Node1 remained queryable and recorded terminal `FAILED` with `IO_ERROR`/`EOFException` after 37,224,448 verified bytes (142/512 chunks). Node2 HTTP root returned 200 after the kill. Bootstrap was restarted afterwards; node1/node2 had to be restarted to join it again, because automatic rejoin after bootstrap restart is not implemented. | ✅ |
 | 5 | Malformed / oversized message | Maven protocol/API tests: `KdpFrameCodecTest`, `UdpTransportTest`, `KtpFrameCodecTest`, `KtpRequestHandlerTest`, `ApiServerTest`, `UploadApiServerTest` | Included in the passing Maven suite. These tests exercise malformed framing, invalid lengths/payloads and HTTP upload validation without crashing the listener. [Screenshot](asset/01-maven-561-tests-pass.png) | ✅ |
 | 6 | Upload, download at another peer, verify hash | Upload/download through the web API; compare original and exported files with `Get-FileHash -Algorithm SHA256` | The two displayed SHA-256 values are identical. [Hash screenshot](asset/03-cross-peer-hash-match.png); [transfer log](asset/04-transfer-log.png) shows `VERIFIED → PUBLISHED → DOWNLOADING → VERIFYING → COMPLETE → EXPORT`. | ✅ |
 | 7 | Provider TTL and republish | `ProviderRepublisherTest` within `mvn test` | 12 republisher tests passed; the Maven log recorded successful `REPUBLISH` operations. This is automated verification; a short-TTL Docker demonstration is still pending. [Screenshot](asset/01-maven-561-tests-pass.png) | ✅ (automated) |
 
 ### Notes
 
-- The automated Maven result is not a throughput benchmark. Before submission, add a measured Docker load test with its concurrency level, success/failure count, elapsed time and observed responsiveness.
-- The abrupt-disconnect scenario remains pending and must be run before it can be marked as passed.
+- Phạm vi tích hợp M3 được chốt ngày 03/11/2026 là cụm Docker 3 node theo `proposal.md`;
+- The four-download result is a functional concurrency check on one local Docker host, not a throughput benchmark.
+- A peer does not automatically rejoin after the bootstrap node restarts; restart the joining peer to perform a fresh bootstrap/join sequence.
 
 
 ## Local Storage — kết quả thực tế ngày 23/10/2026

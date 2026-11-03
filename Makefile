@@ -1,5 +1,11 @@
 .PHONY: help init up down logs status smoke node-shell clean
 
+ifeq ($(OS),Windows_NT)
+SMOKE_COMMAND = powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-test.ps1
+else
+SMOKE_COMMAND = bash scripts/smoke-test.sh
+endif
+
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
@@ -20,7 +26,7 @@ status: ## Show the status of all peer containers
 	docker compose ps
 
 smoke: ## Check the bootstrap node HTTP port
-	@bash scripts/smoke-test.sh
+	@$(SMOKE_COMMAND)
 
 node-shell: ## Open a shell inside the bootstrap peer container
 	docker compose exec bootstrap sh

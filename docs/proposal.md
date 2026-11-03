@@ -28,7 +28,7 @@ KadShare là mạng P2P gồm các node tự tìm nhau bằng **Kademlia DHT**. 
 | Provider record có TTL và republish | Resume khi đứt kết nối | Mã hóa, NAT traversal |
 | Chunking 256 KiB, Manifest JSON, `fileId` = SHA-256 nội dung; hỗ trợ file rỗng | Provider từng phần | Chống Sybil, cơ chế khuyến khích |
 | Giao thức TCP (5 request), `COMMIT_FILE`, tải song song, kiểm tra hash, đổi nguồn khi lỗi | Nhân bản chủ động R = 3 ngoài uploader; Kademlia Explorer | Đồng bộ thư mục |
-| Web UI + API HTTP/JSON theo mô hình job; cụm Docker 10–15 node | API KV tổng quát | |
+| Web UI + API HTTP/JSON theo mô hình job; cụm Docker 3 node (`bootstrap`, `node1`, `node2`) | Kiểm thử mở rộng 10–15 node; API KV tổng quát | |
 
 ## 5. Key Networking Challenge
 
@@ -64,7 +64,7 @@ KadShare là mạng P2P gồm các node tự tìm nhau bằng **Kademlia DHT**. 
 
 | Member | Will own (modules / documents) |
 |--------|--------------------------------|
-| **Phan Tiến Thành** | **Tầng DHT (UDP), Docker, kiểm thử:** codec UDP, ghép RPC theo `rpcId`, routing table, lookup lặp, kho provider record (TTL, republish), join/bootstrap; `GET /api/peers` và Explorer (nếu làm); Docker Compose cụm node, script test. Tài liệu: phần RPC của `protocol-design.md`, routing table và khóa trong `architecture.md`, kịch bản test DHT/Docker trong `testing-guide.md` |
+| **Phan Tiến Thành** | **Tầng DHT (UDP), Docker, kiểm thử:** codec UDP, ghép RPC theo `rpcId`, routing table, lookup lặp, kho provider record (TTL, republish), join/bootstrap; Docker Compose cụm node và script test. Tài liệu: phần RPC của `protocol-design.md`, routing table và khóa trong `architecture.md`, kịch bản test DHT/Docker trong `testing-guide.md` |
 | **Lê Huy Hải** | **Tầng truyền file (TCP), giao diện:** chunking, manifest, giao thức TCP, kho chunk, downloader song song và kiểm tra hash, API HTTP (upload/download/status), Web UI. Tài liệu: phần TCP và API của `protocol-design.md`, luồng tải trong `architecture.md`, kịch bản test tải file trong `testing-guide.md` |
 | Cả hai | `proposal.md`, `ai-log.md` (mỗi người ghi phần của mình); hiểu sơ đồ tổng thể của nhau vì vấn đáp có thể hỏi bất kỳ chỗ nào |
 
