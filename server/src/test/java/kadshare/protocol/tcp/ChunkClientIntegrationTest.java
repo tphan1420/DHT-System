@@ -49,7 +49,7 @@ class ChunkClientIntegrationTest {
     }
 
     @Test
-    void usesAllFiveCommandsToReplicateAndDownloadVerifiedFile() throws Exception {
+    void usesAllFiveCommandsToTransferAndDownloadVerifiedFile() throws Exception {
         byte[] original = new byte[600_000];
         new Random(77).nextBytes(original);
         Path sourceFile = temporary.resolve("sample.bin");

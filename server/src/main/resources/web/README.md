@@ -44,7 +44,7 @@ Danh sách kho, thống kê và trạng thái peer không hiển thị trong gia
 API upload/download/job/content đã nối; danh sách file và trạng thái/peer chưa tích hợp.
 Chưa có endpoint liệt kê toàn bộ jobs trong đặc tả: UI sẽ theo dõi job ID trả về từ các thao tác mình tạo.
 Không coi HTTP 202 là đã hoàn tất, không coi 100% chunk là đã xác minh toàn file.
-Các chức năng xóa file/replicate có thể bổ sung sau; thao tác xóa cần xác nhận và chỉ xóa dữ liệu cục bộ.
+Chức năng xóa file có thể bổ sung sau; thao tác xóa cần xác nhận và chỉ xóa dữ liệu cục bộ.
 
 Hợp đồng mạng: [protocol-design.md](../../../../../docs/protocol-design.md).
 

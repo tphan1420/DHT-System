@@ -52,13 +52,18 @@ tc qdisc del dev eth0 root                           # restore
 
 | # | Test | Method | Result (paste output / screenshot link) | Pass? |
 |:-:|------|--------|------------------------------------------|:-----:|
-| 1 | N concurrent peer requests/transfers | test name and N = | | |
-| 2 | Peer killed mid-transfer | | | |
-| 3 | Malformed / oversized message | | | |
-| 4 | Upload, download sang node khác, xác minh hash | | | |
-| 5 | Provider TTL and republish | | | |
+| 1 | Automated Maven suite | `cd server; mvn test` | 03/11/2026: **561 tests, 0 failures, 0 errors, 0 skipped; BUILD SUCCESS**. The suite includes API, DHT, UDP, TCP, storage, downloader, cancellation, recovery and parallel-download tests. [Screenshot](asset/01-maven-561-tests-pass.png) | ✅ |
+| 2 | Several peers start and join DHT | `docker compose up --build -d`; `docker compose ps`; `docker compose logs --tail=100 bootstrap node1 node2` | Bootstrap and node1 are shown listening and reaching `DHT state: JOINED`. [Screenshot](asset/02-three-peers-joined.png) | ✅ |
+| 3 | Concurrent peer requests/transfers | Automated concurrency coverage in `JobRegistryTest`, `DownloaderParallelTest`, `TcpServerTest` as part of `mvn test` | Maven suite passed; this is automated coverage, not a measured Docker load benchmark. A separate N-client load measurement is still pending. [Screenshot](asset/01-maven-561-tests-pass.png) | ✅ (automated) |
+| 4 | Peer killed mid-transfer | Not run yet | Pending: start a download of a multi-chunk file, kill its serving peer, then capture the terminal job state and a successful request to the surviving node. | — |
+| 5 | Malformed / oversized message | Maven protocol/API tests: `KdpFrameCodecTest`, `UdpTransportTest`, `KtpFrameCodecTest`, `KtpRequestHandlerTest`, `ApiServerTest`, `UploadApiServerTest` | Included in the passing Maven suite. These tests exercise malformed framing, invalid lengths/payloads and HTTP upload validation without crashing the listener. [Screenshot](asset/01-maven-561-tests-pass.png) | ✅ |
+| 6 | Upload, download at another peer, verify hash | Upload/download through the web API; compare original and exported files with `Get-FileHash -Algorithm SHA256` | The two displayed SHA-256 values are identical. [Hash screenshot](asset/03-cross-peer-hash-match.png); [transfer log](asset/04-transfer-log.png) shows `VERIFIED → PUBLISHED → DOWNLOADING → VERIFYING → COMPLETE → EXPORT`. | ✅ |
+| 7 | Provider TTL and republish | `ProviderRepublisherTest` within `mvn test` | 12 republisher tests passed; the Maven log recorded successful `REPUBLISH` operations. This is automated verification; a short-TTL Docker demonstration is still pending. [Screenshot](asset/01-maven-561-tests-pass.png) | ✅ (automated) |
 
-*(Add notes on bugs found by these tests and how you fixed them.)*
+### Notes
+
+- The automated Maven result is not a throughput benchmark. Before submission, add a measured Docker load test with its concurrency level, success/failure count, elapsed time and observed responsiveness.
+- The abrupt-disconnect scenario remains pending and must be run before it can be marked as passed.
 
 
 ## Local Storage — kết quả thực tế ngày 23/10/2026
@@ -79,7 +84,7 @@ Báo cáo sinh bởi Maven: `server/target/surefire-reports/` (không commit th�
 
 Phạm vi đã kiểm tra: SHA-256 với vector chuẩn rỗng/abc; round-trip nhị phân với 0, 1, 1023, 1024, 1025, 32775 byte và chunk 1024 byte; chunk 1 byte; từ chối kích thước 0/âm; không ghi đè file/thư mục có sẵn; thiếu chunk thì xóa đích ghép dở; hash phát hiện sai thứ tự và chunk bị sửa; nguồn không tồn tại.
 
-Chưa kiểm thử TCP, UDP/DHT, concurrency, replication, hiệu năng hoặc Docker KadShare. Test này không chứng minh các phần đó hoạt động.
+Chưa kiểm thử TCP, UDP/DHT, concurrency, hiệu năng hoặc Docker KadShare. Test này không chứng minh các phần đó hoạt động.
 
 
 ## Metadata model — kết quả thực tế 26/10/2026
@@ -257,7 +262,7 @@ chạy lại test để thấy record vẫn hết hạn và chỉ trở lại v�
   work/integrated-recovery-tests-network.log and
   work/upload-e2e-67a1cbf/run-1793623520770/result.json.
 - JavaScript syntax check and docker compose config --quiet passed. Browser button
-  operations, container execution, power-loss durability and R=3 replication were
+  operations, container execution and power-loss durability were
   not verified by this change.
 
 ## Docker ba node — 02/11/2026
@@ -286,7 +291,7 @@ Bản chạy: commit `254d9b7`, Docker Engine 29.9.2.
 
 Fixture và JSON kết quả ở `server/target/docker-smoke/` (Git bỏ qua);
 file thử còn trong named volume bootstrap và node1. Giữ các container chạy để demo.
-Chưa kiểm thử container restart/kill, tải lớn, 10–15 node, stress hoặc replication;
+Chưa kiểm thử container restart/kill, tải lớn, 10–15 node hoặc stress;
 không coi smoke test này là bằng chứng cho các phạm vi đó.
 
 ## Giao diện File/Tác vụ và log truyền file — 02/11/2026
@@ -353,4 +358,4 @@ Khởi động và DHT state dùng console trực tiếp nên không chịu bộ
 
 Trong `.env`, giữ LOG_LEVEL=INFO cho demo thường; bật DEBUG khi kiểm tra lỗi rồi trả về INFO.
 Permit dispatcher/TCP được trả trước khi ghi log lỗi; log không giữ khóa khi chờ console I/O.
-Tổng kết republish đếm STORE thành công, không xác nhận số replica nội dung.
+Tổng kết republish đếm STORE thành công cho provider record; không truyền hay sao chép nội dung file.

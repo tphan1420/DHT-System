@@ -95,7 +95,7 @@ vẫn hiển thị. Compose áp dụng thay đổi môi trường khi tạo lạ
 | `transfer` | Upload/download, tải song song, job và công bố provider |
 | `api` | HTTP API và phục vụ [Web UI](src/main/resources/web/README.md) |
 
-Replication chủ động R=3 là **nice to have, chưa triển khai**. File cần ít nhất một provider
+Mỗi node chỉ phục vụ file đã được node đó xác minh và lưu cục bộ. File cần ít nhất một provider
 đang phục vụ bản đầy đủ. Upload announce sau xác minh; file vừa download được worker công bố
 ở lượt republish kế tiếp.
 

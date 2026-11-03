@@ -30,7 +30,7 @@ Không giữ lock, permit hoặc transaction trong lúc chờ socket, retry back
 
 | Component | Responsibility | Owner |
 |-----------|----------------|-------|
-| `NodeRuntime`, `Config` | Khởi động/dừng node, nạp và kiểm tra cấu hình | Cả hai |
+| `NodeMain`, `Config` | Khởi động/dừng node, nạp và kiểm tra cấu hình | Cả hai |
 | `UdpTransport`, `RpcDispatcher` | Package `protocol.udp`: nhận/gửi datagram, codec và điều phối request/response | Thành |
 | `RpcClient`, `RpcServer`, `RoutingTable`, `LookupEngine`, `ProviderStore` | Package `dht`: outbound blocking RPC, inbound DHT request, routing và provider TTL | Thành |
 | `TcpServer`, `ChunkClient` | KTP/TCP, framing, `GET`/`PUT`/`COMMIT`, giới hạn inbound | Hải |
@@ -70,8 +70,11 @@ Không giới hạn tổng dung lượng bằng quota; ghi lỗi phải dọn d�
 
 Upload đang nhận/xử lý giới hạn bởi MAX_INBOUND_TRANSFERS; registry giữ tối đa 1024 job
 trong RAM. Handler nhận body có watchdog riêng, độc lập deadline request điều khiển.
-Shutdown dừng HTTP và dọn worker upload/download trước khi đóng DHT. Job chưa bền vững
-qua restart; crash có thể để lại staging, không coi staging là file sẵn sàng.
+Shutdown dừng HTTP và dọn worker upload/download trước khi đóng DHT. Upload job chỉ ở RAM;
+download job ghi metadata trước khi được nhận. Khi khởi động lại, `JobRegistry` kiểm tra dữ liệu
+cục bộ và khôi phục job: lượt chưa hoàn tất chuyển sang `WAITING_USER`, không tự gọi mạng;
+người dùng phải resume để tạo generation mới, dùng lại chunk đã xác minh. Crash vẫn có thể để lại
+staging; staging không được coi là file sẵn sàng. Ghi metadata không cam kết bền vững khi mất điện.
 
 Download ưu tiên xác minh dữ liệu local, chỉ tìm peer khi thiếu dữ liệu. Timeout và giới hạn kết nối lấy từ biến môi trường.
 
@@ -111,11 +114,12 @@ Các phần lifecycle tiếp theo: ngừng job/lịch nền, lưu snapshot routi
 
 | Container/process | Image / language | Ports | Configuration |
 |-------------------|------------------|-------|---------------|
-| `bootstrap` | Java 21 node | 4000/UDP, 4001/TCP, 8080/HTTP | `NODE_MODE=create`, bind `0.0.0.0` |
-| `node1`, `node2` | Java 21 node | 4000/UDP, 4001/TCP, 8080/HTTP (internal) | `NODE_MODE=join`, `NODE_BOOTSTRAP=bootstrap:4000` |
-| Browser | User machine | HTTP host port 8080 | Điều khiển bootstrap, không tham gia DHT |
+| `bootstrap` | Java 21 node | 4000/UDP, 4001/TCP, HTTP nội bộ 8080; host 127.0.0.1:8080 | `NODE_MODE=create`, bind `0.0.0.0` |
+| `node1` | Java 21 node | 4000/UDP, 4001/TCP, HTTP nội bộ 8080; host 127.0.0.1:8081 | `NODE_MODE=join`, `NODE_BOOTSTRAP=bootstrap:4000` |
+| `node2` | Java 21 node | 4000/UDP, 4001/TCP, HTTP nội bộ 8080; host 127.0.0.1:8082 | `NODE_MODE=join`, `NODE_BOOTSTRAP=bootstrap:4000` |
+| Browser | User machine | HTTP host ports 8080, 8081, 8082 | Điều khiển từng node, không tham gia DHT |
 
-`docker compose up --build` tạo mạng bridge `kadshare`; mỗi node có named volume riêng. Chỉ HTTP của bootstrap được publish ra `127.0.0.1`; cổng DHT/TCP dùng nội bộ Compose. Địa chỉ, port và giới hạn lấy từ biến môi trường, không hard-code.
+`docker compose up --build` tạo mạng bridge `kadshare`; mỗi node có named volume riêng. HTTP của cả ba node được publish ra `127.0.0.1` với các port 8080, 8081 và 8082 mặc định; cổng DHT/TCP chỉ dùng nội bộ Compose. Địa chỉ, port và giới hạn lấy từ biến môi trường, không hard-code.
 
 ## 6. Design Decisions
 
