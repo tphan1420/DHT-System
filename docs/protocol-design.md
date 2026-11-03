@@ -210,17 +210,12 @@ provider được tạo từ `senderId`, IP của datagram nguồn và `tcpPort`
 
 | Method / path | Purpose | Success |
 |---------------|---------|---------|
-| `GET /api/status` | Trạng thái node/DHT/storage | `200` JSON |
-| `GET /api/peers` | Snapshot routing table | `200` JSON |
-| `GET /api/files` | Danh sách file cục bộ có phân trang | `200` JSON |
 | `POST /api/uploads` | Lưu/xác minh file local và công bố provider | `202 JobView` |
 | `POST /api/downloads` | Tạo/dùng chung download job | `202 JobView`; `200` nếu đã có bản hoàn chỉnh |
 | `GET /api/jobs/{jobId}` | Theo dõi job | `200 JobView` |
 | `POST /api/jobs/{jobId}/cancel` | Hủy có giữ tiến độ hợp lệ | `200/202 JobView` |
 | `POST /api/jobs/{jobId}/resume` | Tạo generation download mới | `202 JobView` |
 | `GET /api/files/{fileId}/content` | Stream bản đã xác minh | `200` bytes |
-| `POST /api/files/{fileId}/restart` | Bỏ lượt lỗi và tải lại chủ động | `202 JobView` |
-| `DELETE /api/files/{fileId}` | Xóa dữ liệu ở node hiện tại | `204` |
 
 ---
 
