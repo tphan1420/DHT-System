@@ -50,6 +50,8 @@ services:
   node1:
     <<: *node-common
     hostname: node1
+    ports:
+      - "127.0.0.1:${KADSHARE_NODE1_HTTP_HOST_PORT:-8081}:${KADSHARE_HTTP_PORT:-8080}"
     environment:
       <<: *node-environment
       NODE_MODE: join
@@ -63,6 +65,8 @@ services:
   node2:
     <<: *node-common
     hostname: node2
+    ports:
+      - "127.0.0.1:${KADSHARE_NODE2_HTTP_HOST_PORT:-8082}:${KADSHARE_HTTP_PORT:-8080}"
     environment:
       <<: *node-environment
       NODE_MODE: join
