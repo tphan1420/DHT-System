@@ -119,7 +119,7 @@ class KtpTransferIntegrationTest {
     }
 
     @Test
-    void transfersBetweenTwoNodesAndRecoversCommittedReplicaAfterRestart() throws Exception {
+    void transfersBetweenTwoNodesAndRecoversCommittedFileAfterRestart() throws Exception {
         byte[] original = new byte[600_000];
         new Random(77).nextBytes(original);
         try (Node source = startNode("source"); Node receiver = startNode("receiver")) {

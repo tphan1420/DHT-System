@@ -44,7 +44,6 @@ class UploadApiServerTest {
             assertEquals(1, records.size());
             assertEquals(node.id, records.getFirst().nodeId());
             assertEquals(node.config.tcpPort(), records.getFirst().tcpPort());
-            assertTrue(job.contains("\"replicaSucceeded\":0"));
         }
     }
 

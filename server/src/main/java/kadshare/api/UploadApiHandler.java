@@ -308,10 +308,6 @@ final class UploadApiHandler implements AutoCloseable {
                 json.writeNumberField("announceAttempted", announce.attempted());
                 json.writeNumberField("announceSucceeded", announce.succeeded());
                 json.writeStringField("announceError", announce.error());
-                json.writeNumberField("replicaTarget", 3);
-                json.writeNumberField("replicaSucceeded", 0);
-                json.writeArrayFieldStart("replicaNodeIds"); json.writeEndArray();
-                json.writeStringField("replicationState", "NOT_STARTED");
                 json.writeFieldName("error");
                 if (error == null) json.writeNull();
                 else {

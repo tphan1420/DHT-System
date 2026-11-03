@@ -23,7 +23,6 @@ x-node-environment: &node-environment
   DHT_ALPHA: ${KADSHARE_DHT_ALPHA:-3}
   DHT_LOOKUP_BUDGET_MS: ${KADSHARE_DHT_LOOKUP_BUDGET_MS:-30000}
   DHT_MAX_HANDLERS: ${KADSHARE_DHT_MAX_HANDLERS:-256}
-  REPLICA_TARGET: ${KADSHARE_REPLICAS:-3}
   PROVIDER_TTL_SEC: ${KADSHARE_PROVIDER_TTL_SEC:-86400}
   PROVIDER_REPUBLISH_SEC: ${KADSHARE_REPUBLISH_SEC:-43200}
   RPC_TIMEOUT_MS: ${KADSHARE_RPC_TIMEOUT_MS:-2000}
@@ -50,6 +49,8 @@ services:
   node1:
     <<: *node-common
     hostname: node1
+    ports:
+      - "127.0.0.1:${KADSHARE_NODE1_HTTP_HOST_PORT:-8081}:${KADSHARE_HTTP_PORT:-8080}"
     environment:
       <<: *node-environment
       NODE_MODE: join
@@ -63,6 +64,8 @@ services:
   node2:
     <<: *node-common
     hostname: node2
+    ports:
+      - "127.0.0.1:${KADSHARE_NODE2_HTTP_HOST_PORT:-8082}:${KADSHARE_HTTP_PORT:-8080}"
     environment:
       <<: *node-environment
       NODE_MODE: join
